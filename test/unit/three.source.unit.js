@@ -214,6 +214,7 @@ import './src/math/interpolants/QuaternionLinearInterpolant.tests.js';
 
 //src/zig
 import './src/zig/ThreeZigRuntime.tests.js';
+import './src/zig/ZigLab.tests.js';
 
 
 //src/objects

@@ -16,11 +16,25 @@ Run the benchmark suite:
 npm run benchmark-zig
 ```
 
-Write a machine-readable report:
+Run only the culling scenarios:
 
 ```sh
-npm run benchmark-zig -- --json .artifacts/zig-benchmark-latest.json
+npm run benchmark-zig-culling
 ```
+
+Write machine-readable JSON and Markdown reports:
+
+```sh
+npm run benchmark-zig-report
+```
+
+Capture a CPU profile for the headline culling workload:
+
+```sh
+npm run benchmark-zig-profile
+```
+
+The profile is written under `.artifacts/profiles/`.
 
 Compare the current run to a saved baseline:
 
@@ -42,7 +56,9 @@ Current interpretation rules:
 
 - Per-call JS/WASM hooks are expected to be slow unless the workload is unusually heavy.
 - Batched kernels are the main path to meaningful wins.
-- Current local wins are batched compose and batched matrix-world propagation.
+- Current local wins are batched compose, batched matrix-world propagation, and the experimental `ZigLab` culling kernel.
+- For culling workloads, publish both comparisons:
+  object-oriented three.js-style baseline and typed-array JS baseline.
 - Public claims should be based on median timing, not best-case timing.
 
 ## Benchmark discipline

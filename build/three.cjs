@@ -3856,6 +3856,10 @@ let runtimePromise = null;
 let runtimeBindings = null;
 let runtimeEnabled = false;
 let telemetryEnabled = false;
+let runtimeInfo = Object.freeze( {
+	variant: 'uninitialized',
+	wasmUrl: null
+} );
 
 function createOperationTelemetry() {
 
@@ -3864,7 +3868,9 @@ function createOperationTelemetry() {
 		totalMs: 0,
 		maxMs: 0,
 		lastMs: 0,
-		unitsProcessed: 0
+		unitsProcessed: 0,
+		outputsProduced: 0,
+		lastOutputsProduced: 0
 	};
 
 }
@@ -3881,7 +3887,8 @@ function createTelemetryState() {
 			applyMatrix4: createOperationTelemetry(),
 			setQuaternionFromEuler: createOperationTelemetry(),
 			composeMatricesBatch: createOperationTelemetry(),
-			propagateWorldMatricesBatch: createOperationTelemetry()
+			propagateWorldMatricesBatch: createOperationTelemetry(),
+			cullBoundingSpheresFrustumBatch: createOperationTelemetry()
 		}
 	};
 
@@ -3901,7 +3908,7 @@ function nowMs() {
 
 }
 
-function recordTelemetry( operation, startedAt, unitsProcessed = 1 ) {
+function recordTelemetry( operation, startedAt, unitsProcessed = 1, outputsProduced = 0 ) {
 
 	if ( telemetryEnabled !== true ) return;
 
@@ -3913,6 +3920,8 @@ function recordTelemetry( operation, startedAt, unitsProcessed = 1 ) {
 	telemetry.lastMs = duration;
 	telemetry.maxMs = Math.max( telemetry.maxMs, duration );
 	telemetry.unitsProcessed += unitsProcessed;
+	telemetry.outputsProduced += outputsProduced;
+	telemetry.lastOutputsProduced = outputsProduced;
 
 }
 
@@ -3922,15 +3931,32 @@ function isNodeRuntime() {
 
 }
 
-function getDefaultWasmUrl() {
+function getDefaultWasmUrl( variant = 'scalar' ) {
+
+	const suffix = variant === 'simd' ? '-simd' : '';
 
 	if ( isNodeRuntime() ) {
 
-		return './build/zig/three-wasm-core.wasm';
+		return `./build/zig/three-wasm-core${ suffix }.wasm`;
 
 	}
 
-	return '/build/zig/three-wasm-core.wasm';
+	return `/build/zig/three-wasm-core${ suffix }.wasm`;
+
+}
+
+function createRuntimeInfo( variant, wasmUrl ) {
+
+	return Object.freeze( {
+		variant,
+		wasmUrl
+	} );
+
+}
+
+function shouldReadNodeFile( wasmUrl ) {
+
+	return wasmUrl instanceof URL && wasmUrl.protocol === 'file:' || typeof wasmUrl === 'string' && wasmUrl.startsWith( 'http' ) === false && wasmUrl.startsWith( '/' ) === false;
 
 }
 
@@ -3950,17 +3976,17 @@ async function readNodeFile( url ) {
 
 }
 
-async function loadWasmBytes( options ) {
+async function loadWasmBytes( candidate ) {
 
-	if ( options.wasmBinary != null ) {
+	if ( candidate.wasmBinary != null ) {
 
-		return options.wasmBinary;
+		return candidate.wasmBinary;
 
 	}
 
-	const wasmUrl = options.wasmUrl !== undefined ? options.wasmUrl : getDefaultWasmUrl();
+	const wasmUrl = candidate.wasmUrl;
 
-	if ( isNodeRuntime() && ( wasmUrl instanceof URL && wasmUrl.protocol === 'file:' || typeof wasmUrl === 'string' && wasmUrl.startsWith( 'http' ) === false && wasmUrl.startsWith( '/' ) === false ) ) {
+	if ( isNodeRuntime() && shouldReadNodeFile( wasmUrl ) ) {
 
 		return readNodeFile( wasmUrl );
 
@@ -3981,6 +4007,60 @@ async function loadWasmBytes( options ) {
 	}
 
 	return response.arrayBuffer();
+
+}
+
+function getWasmCandidates( options ) {
+
+	const variant = options.variant !== undefined ? options.variant : 'auto';
+
+	if ( options.wasmBinary != null ) {
+
+		return [ {
+			variant: variant === 'auto' ? 'custom' : variant,
+			wasmBinary: options.wasmBinary,
+			wasmUrl: options.wasmUrl !== undefined ? options.wasmUrl : null
+		} ];
+
+	}
+
+	if ( options.wasmUrl != null ) {
+
+		return [ {
+			variant: variant === 'auto' ? 'custom' : variant,
+			wasmUrl: options.wasmUrl
+		} ];
+
+	}
+
+	if ( variant === 'scalar' ) {
+
+		return [ {
+			variant: 'scalar',
+			wasmUrl: getDefaultWasmUrl( 'scalar' )
+		} ];
+
+	}
+
+	if ( variant === 'simd' ) {
+
+		return [ {
+			variant: 'simd',
+			wasmUrl: getDefaultWasmUrl( 'simd' )
+		} ];
+
+	}
+
+	return [
+		{
+			variant: 'simd',
+			wasmUrl: getDefaultWasmUrl( 'simd' )
+		},
+		{
+			variant: 'scalar',
+			wasmUrl: getDefaultWasmUrl( 'scalar' )
+		}
+	];
 
 }
 
@@ -4010,6 +4090,18 @@ function createBindings( instance ) {
 
 	}
 
+	function getFloat32View( ptr, length ) {
+
+		return new Float32Array( exports$1.memory.buffer, ptr, length );
+
+	}
+
+	function getUint32View( ptr, length ) {
+
+		return new Uint32Array( exports$1.memory.buffer, ptr, length );
+
+	}
+
 	let matrixA = getFloat64View( exports$1.get_matrix_a_ptr(), 16 );
 	let matrixB = getFloat64View( exports$1.get_matrix_b_ptr(), 16 );
 	let matrixOut = getFloat64View( exports$1.get_matrix_out_ptr(), 16 );
@@ -4022,6 +4114,12 @@ function createBindings( instance ) {
 	let batchParentIndices = getInt32View( exports$1.get_batch_parent_indices_ptr(), exports$1.get_batch_capacity() );
 	let batchLocalMatrices = getFloat64View( exports$1.get_batch_local_matrices_ptr(), exports$1.get_batch_capacity() * 16 );
 	let batchWorldMatrices = getFloat64View( exports$1.get_batch_world_matrices_ptr(), exports$1.get_batch_capacity() * 16 );
+	let cullPlanes = getFloat32View( exports$1.get_cull_planes_ptr(), 24 );
+	let cullCentersX = getFloat32View( exports$1.get_cull_centers_x_ptr(), exports$1.get_cull_capacity() );
+	let cullCentersY = getFloat32View( exports$1.get_cull_centers_y_ptr(), exports$1.get_cull_capacity() );
+	let cullCentersZ = getFloat32View( exports$1.get_cull_centers_z_ptr(), exports$1.get_cull_capacity() );
+	let cullRadii = getFloat32View( exports$1.get_cull_radii_ptr(), exports$1.get_cull_capacity() );
+	let cullVisibleIndices = getUint32View( exports$1.get_cull_visible_indices_ptr(), exports$1.get_cull_capacity() );
 
 	function refreshViews() {
 
@@ -4039,6 +4137,12 @@ function createBindings( instance ) {
 		batchParentIndices = getInt32View( exports$1.get_batch_parent_indices_ptr(), exports$1.get_batch_capacity() );
 		batchLocalMatrices = getFloat64View( exports$1.get_batch_local_matrices_ptr(), exports$1.get_batch_capacity() * 16 );
 		batchWorldMatrices = getFloat64View( exports$1.get_batch_world_matrices_ptr(), exports$1.get_batch_capacity() * 16 );
+		cullPlanes = getFloat32View( exports$1.get_cull_planes_ptr(), 24 );
+		cullCentersX = getFloat32View( exports$1.get_cull_centers_x_ptr(), exports$1.get_cull_capacity() );
+		cullCentersY = getFloat32View( exports$1.get_cull_centers_y_ptr(), exports$1.get_cull_capacity() );
+		cullCentersZ = getFloat32View( exports$1.get_cull_centers_z_ptr(), exports$1.get_cull_capacity() );
+		cullRadii = getFloat32View( exports$1.get_cull_radii_ptr(), exports$1.get_cull_capacity() );
+		cullVisibleIndices = getUint32View( exports$1.get_cull_visible_indices_ptr(), exports$1.get_cull_capacity() );
 
 	}
 
@@ -4180,6 +4284,49 @@ function createBindings( instance ) {
 			output.set( batchWorldMatrices.subarray( 0, count * 16 ) );
 			recordTelemetry( 'propagateWorldMatricesBatch', startedAt, count );
 
+		},
+
+		cullBoundingSpheresFrustumBatch( planes, centersX, centersY, centersZ, radii, visibleIndices, count ) {
+
+			const startedAt = nowMs();
+			refreshViews();
+
+			if ( count > exports$1.get_cull_capacity() ) {
+
+				throw new Error( `ThreeZigRuntime: cull batch size ${ count } exceeds capacity ${ exports$1.get_cull_capacity() }.` );
+
+			}
+
+			if ( planes.length < 24 ) {
+
+				throw new Error( `ThreeZigRuntime: planes length ${ planes.length } is smaller than 24.` );
+
+			}
+
+			if ( centersX.length < count || centersY.length < count || centersZ.length < count || radii.length < count ) {
+
+				throw new Error( 'ThreeZigRuntime: culling inputs are smaller than count.' );
+
+			}
+
+			if ( visibleIndices.length < count ) {
+
+				throw new Error( `ThreeZigRuntime: visibleIndices length ${ visibleIndices.length } is smaller than count ${ count }.` );
+
+			}
+
+			cullPlanes.set( planes.subarray( 0, 24 ) );
+			cullCentersX.set( centersX.subarray( 0, count ) );
+			cullCentersY.set( centersY.subarray( 0, count ) );
+			cullCentersZ.set( centersZ.subarray( 0, count ) );
+			cullRadii.set( radii.subarray( 0, count ) );
+
+			const visibleCount = exports$1.cull_spheres_frustum_batch( count );
+			visibleIndices.set( cullVisibleIndices.subarray( 0, visibleCount ), 0 );
+			recordTelemetry( 'cullBoundingSpheresFrustumBatch', startedAt, count, visibleCount );
+
+			return visibleCount;
+
 		}
 	} );
 
@@ -4187,17 +4334,44 @@ function createBindings( instance ) {
 
 async function initThreeZigRuntime( options = {} ) {
 
-	if ( runtimePromise === null ) {
+	const requestedVariant = options.variant !== undefined ? options.variant : 'auto';
+	const shouldReload = options.reload === true || runtimeBindings !== null && requestedVariant !== 'auto' && runtimeInfo.variant !== requestedVariant;
+
+	if ( runtimePromise === null || shouldReload ) {
 
 		runtimePromise = ( async () => {
 
-			const wasmBytes = await loadWasmBytes( options );
-			const { instance } = await WebAssembly.instantiate( wasmBytes, {} );
+			const candidates = getWasmCandidates( options );
+			let lastError = null;
 
-			runtimeBindings = createBindings( instance );
-			telemetryState.runtimeInitializations ++;
+			for ( const candidate of candidates ) {
 
-			return runtimeBindings;
+				try {
+
+					const wasmBytes = await loadWasmBytes( candidate );
+					const { instance } = await WebAssembly.instantiate( wasmBytes, {} );
+
+					runtimeBindings = createBindings( instance );
+					runtimeInfo = createRuntimeInfo( candidate.variant, candidate.wasmUrl !== undefined ? candidate.wasmUrl : null );
+					telemetryState.runtimeInitializations ++;
+
+					return runtimeBindings;
+
+				} catch ( error ) {
+
+					lastError = error;
+
+					if ( candidates.length === 1 || candidate.variant !== 'simd' ) {
+
+						throw error;
+
+					}
+
+				}
+
+			}
+
+			throw lastError !== null ? lastError : new Error( 'ThreeZigRuntime: failed to initialize any WASM runtime candidate.' );
 
 		} )();
 
@@ -4243,6 +4417,12 @@ function getActiveThreeZigRuntime() {
 
 }
 
+function getThreeZigRuntimeInfo() {
+
+	return runtimeInfo;
+
+}
+
 function composeMatricesBatchWithZig( positions, quaternions, scales, output, count ) {
 
 	if ( runtimeBindings === null ) {
@@ -4264,6 +4444,18 @@ function propagateWorldMatricesBatchWithZig( parentIndices, localMatrices, outpu
 	}
 
 	runtimeBindings.propagateWorldMatricesBatch( parentIndices, localMatrices, output, count );
+
+}
+
+function cullBoundingSpheresFrustumBatchWithZig( planes, centersX, centersY, centersZ, radii, visibleIndices, count ) {
+
+	if ( runtimeBindings === null ) {
+
+		throw new Error( 'ThreeZigRuntime: initialize the runtime before using batched Zig helpers.' );
+
+	}
+
+	return runtimeBindings.cullBoundingSpheresFrustumBatch( planes, centersX, centersY, centersZ, radii, visibleIndices, count );
 
 }
 
@@ -4291,13 +4483,17 @@ function getThreeZigTelemetrySnapshot() {
 			averageMs: telemetry.calls > 0 ? telemetry.totalMs / telemetry.calls : 0,
 			maxMs: telemetry.maxMs,
 			lastMs: telemetry.lastMs,
-			unitsProcessed: telemetry.unitsProcessed
+			unitsProcessed: telemetry.unitsProcessed,
+			outputsProduced: telemetry.outputsProduced,
+			lastOutputsProduced: telemetry.lastOutputsProduced
 		};
 
 	}
 
 	return {
 		enabled: telemetryEnabled,
+		runtimeVariant: runtimeInfo.variant,
+		runtimeWasmUrl: runtimeInfo.wasmUrl,
 		runtimeInitializations: telemetryState.runtimeInitializations,
 		runtimeEnables: telemetryState.runtimeEnables,
 		runtimeDisables: telemetryState.runtimeDisables,
@@ -57469,6 +57665,45 @@ class Line3 {
 
 }
 
+function extractFrustumPlanes( frustum, output = new Float32Array( 24 ) ) {
+
+	if ( output.length < 24 ) {
+
+		throw new Error( `ZigLab.extractFrustumPlanes: output length ${ output.length } is smaller than 24.` );
+
+	}
+
+	const planes = frustum.planes;
+
+	for ( let i = 0; i < 6; i ++ ) {
+
+		const plane = planes[ i ];
+		const offset = i * 4;
+
+		output[ offset + 0 ] = plane.normal.x;
+		output[ offset + 1 ] = plane.normal.y;
+		output[ offset + 2 ] = plane.normal.z;
+		output[ offset + 3 ] = plane.constant;
+
+	}
+
+	return output;
+
+}
+
+function cullBoundingSpheresFrustumBatch( planes, centersX, centersY, centersZ, radii, visibleIndices, count ) {
+
+	return cullBoundingSpheresFrustumBatchWithZig( planes, centersX, centersY, centersZ, radii, visibleIndices, count );
+
+}
+
+const ZigLab = Object.freeze( {
+	initRuntime: initThreeZigRuntime,
+	getRuntimeInfo: getThreeZigRuntimeInfo,
+	extractFrustumPlanes,
+	cullBoundingSpheresFrustumBatch
+} );
+
 const _vector$3 = /*@__PURE__*/ new Vector3();
 
 /**
@@ -79775,12 +80010,15 @@ exports.ZeroCurvatureEnding = ZeroCurvatureEnding;
 exports.ZeroFactor = ZeroFactor;
 exports.ZeroSlopeEnding = ZeroSlopeEnding;
 exports.ZeroStencilOp = ZeroStencilOp;
+exports.ZigLab = ZigLab;
 exports.composeMatricesBatchWithZig = composeMatricesBatchWithZig;
 exports.createCanvasElement = createCanvasElement;
+exports.cullBoundingSpheresFrustumBatchWithZig = cullBoundingSpheresFrustumBatchWithZig;
 exports.disableThreeZigRuntime = disableThreeZigRuntime;
 exports.enableThreeZigRuntime = enableThreeZigRuntime;
 exports.error = error;
 exports.getConsoleFunction = getConsoleFunction;
+exports.getThreeZigRuntimeInfo = getThreeZigRuntimeInfo;
 exports.getThreeZigTelemetrySnapshot = getThreeZigTelemetrySnapshot;
 exports.initThreeZigRuntime = initThreeZigRuntime;
 exports.isThreeZigRuntimeActive = isThreeZigRuntimeActive;

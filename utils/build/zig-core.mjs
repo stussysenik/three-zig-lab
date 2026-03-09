@@ -6,31 +6,40 @@ import { fileURLToPath } from 'node:url';
 
 const rootDir = resolve( dirname( fileURLToPath( import.meta.url ) ), '..', '..' );
 const sourceFile = resolve( rootDir, 'src/zig/three-wasm-core.zig' );
-const outputFile = resolve( rootDir, 'build/zig/three-wasm-core.wasm' );
+const scalarOutputFile = resolve( rootDir, 'build/zig/three-wasm-core.wasm' );
+const simdOutputFile = resolve( rootDir, 'build/zig/three-wasm-core-simd.wasm' );
 
-await mkdir( dirname( outputFile ), { recursive: true } );
+await mkdir( dirname( scalarOutputFile ), { recursive: true } );
 
-const result = spawnSync( 'zig', [
-	'build-exe',
-	sourceFile,
-	'-target', 'wasm32-freestanding',
-	'-O', 'ReleaseSmall',
-	'-fno-entry',
-	'-rdynamic',
-	`-femit-bin=${ outputFile }`
-], {
-	cwd: rootDir,
-	stdio: 'inherit'
-} );
+function buildWasm( outputFile, extraArgs = [] ) {
 
-if ( result.error ) {
+	const result = spawnSync( 'zig', [
+		'build-exe',
+		sourceFile,
+		'-target', 'wasm32-freestanding',
+		'-O', 'ReleaseSmall',
+		'-fno-entry',
+		'-rdynamic',
+		...extraArgs,
+		`-femit-bin=${ outputFile }`
+	], {
+		cwd: rootDir,
+		stdio: 'inherit'
+	} );
 
-	throw result.error;
+	if ( result.error ) {
+
+		throw result.error;
+
+	}
+
+	if ( result.status !== 0 ) {
+
+		process.exit( result.status ?? 1 );
+
+	}
 
 }
 
-if ( result.status !== 0 ) {
-
-	process.exit( result.status ?? 1 );
-
-}
+buildWasm( scalarOutputFile );
+buildWasm( simdOutputFile, [ '-mcpu', 'baseline+simd128' ] );

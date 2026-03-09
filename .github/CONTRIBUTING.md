@@ -13,7 +13,7 @@ Install:
 Then:
 
 ```sh
-git clone https://github.com/[yourgithubname]/three.js.git
+git clone https://github.com/stussysenik/three.js.git
 cd three.js
 PUPPETEER_SKIP_DOWNLOAD=1 npm ci
 ```
@@ -23,7 +23,7 @@ PUPPETEER_SKIP_DOWNLOAD=1 npm ci
 ```sh
 npm run build-zig-core
 npm run test-unit -- --filter Zig
-npm run benchmark-zig -- --json .artifacts/zig-benchmark-latest.json
+npm run benchmark-zig-report
 npm run build-module
 ```
 

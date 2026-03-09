@@ -42,10 +42,12 @@ jobs:
         run: npm ci
 
       - name: Run benchmark
-        run: npm run benchmark-zig -- --json .artifacts/zig-benchmark-ci.json
+        run: npm run benchmark-zig -- --json .artifacts/zig-benchmark-ci.json --markdown .artifacts/zig-benchmark-ci.md
 
       - name: Upload benchmark report
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
         with:
           name: zig-benchmark-report
-          path: .artifacts/zig-benchmark-ci.json
+          path: |
+            .artifacts/zig-benchmark-ci.json
+            .artifacts/zig-benchmark-ci.md

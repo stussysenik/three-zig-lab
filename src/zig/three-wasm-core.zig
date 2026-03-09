@@ -1,3 +1,5 @@
+const builtin = @import("builtin");
+
 const XYZ: u32 = 0;
 const YXZ: u32 = 1;
 const ZXY: u32 = 2;
@@ -5,6 +7,8 @@ const ZYX: u32 = 3;
 const YZX: u32 = 4;
 const XZY: u32 = 5;
 const MAX_BATCH: usize = 16384;
+const MAX_CULL_BATCH: usize = 262144;
+const SIMD_LANES: usize = 4;
 
 var matrix_a: [16]f64 = [_]f64{0} ** 16;
 var matrix_b: [16]f64 = [_]f64{0} ** 16;
@@ -18,6 +22,12 @@ var batch_matrices: [MAX_BATCH * 16]f64 = [_]f64{0} ** ( MAX_BATCH * 16 );
 var batch_parent_indices: [MAX_BATCH]i32 = [_]i32{0} ** MAX_BATCH;
 var batch_local_matrices: [MAX_BATCH * 16]f64 = [_]f64{0} ** ( MAX_BATCH * 16 );
 var batch_world_matrices: [MAX_BATCH * 16]f64 = [_]f64{0} ** ( MAX_BATCH * 16 );
+var cull_planes: [24]f32 = [_]f32{0} ** 24;
+var cull_centers_x: [MAX_CULL_BATCH]f32 = [_]f32{0} ** MAX_CULL_BATCH;
+var cull_centers_y: [MAX_CULL_BATCH]f32 = [_]f32{0} ** MAX_CULL_BATCH;
+var cull_centers_z: [MAX_CULL_BATCH]f32 = [_]f32{0} ** MAX_CULL_BATCH;
+var cull_radii: [MAX_CULL_BATCH]f32 = [_]f32{0} ** MAX_CULL_BATCH;
+var cull_visible_indices: [MAX_CULL_BATCH]u32 = [_]u32{0} ** MAX_CULL_BATCH;
 
 pub export fn get_matrix_a_ptr() usize {
 	return @intFromPtr( &matrix_a[ 0 ] );
@@ -69,6 +79,34 @@ pub export fn get_batch_local_matrices_ptr() usize {
 
 pub export fn get_batch_world_matrices_ptr() usize {
 	return @intFromPtr( &batch_world_matrices[ 0 ] );
+}
+
+pub export fn get_cull_capacity() usize {
+	return MAX_CULL_BATCH;
+}
+
+pub export fn get_cull_planes_ptr() usize {
+	return @intFromPtr( &cull_planes[ 0 ] );
+}
+
+pub export fn get_cull_centers_x_ptr() usize {
+	return @intFromPtr( &cull_centers_x[ 0 ] );
+}
+
+pub export fn get_cull_centers_y_ptr() usize {
+	return @intFromPtr( &cull_centers_y[ 0 ] );
+}
+
+pub export fn get_cull_centers_z_ptr() usize {
+	return @intFromPtr( &cull_centers_z[ 0 ] );
+}
+
+pub export fn get_cull_radii_ptr() usize {
+	return @intFromPtr( &cull_radii[ 0 ] );
+}
+
+pub export fn get_cull_visible_indices_ptr() usize {
+	return @intFromPtr( &cull_visible_indices[ 0 ] );
 }
 
 fn copy_matrix( target: []f64, source: []const f64 ) void {
@@ -133,6 +171,87 @@ fn multiply_matrix_into( target: []f64, left: []const f64, right: []const f64 ) 
 	target[ 7 ] = a41 * b12 + a42 * b22 + a43 * b32 + a44 * b42;
 	target[ 11 ] = a41 * b13 + a42 * b23 + a43 * b33 + a44 * b43;
 	target[ 15 ] = a41 * b14 + a42 * b24 + a43 * b34 + a44 * b44;
+}
+
+fn load_vec4( source: []const f32, start: usize ) @Vector( SIMD_LANES, f32 ) {
+	return .{
+		source[ start + 0 ],
+		source[ start + 1 ],
+		source[ start + 2 ],
+		source[ start + 3 ],
+	};
+}
+
+fn cull_spheres_frustum_batch_scalar( start_index: usize, count: usize, visible_count: *u32 ) void {
+	var i: usize = start_index;
+
+	while ( i < count ) : ( i += 1 ) {
+		const x = cull_centers_x[ i ];
+		const y = cull_centers_y[ i ];
+		const z = cull_centers_z[ i ];
+		const radius = cull_radii[ i ];
+		const neg_radius = - radius;
+		var visible = true;
+		var plane_index: usize = 0;
+
+		while ( plane_index < 24 ) : ( plane_index += 4 ) {
+			const distance =
+				cull_planes[ plane_index + 0 ] * x +
+				cull_planes[ plane_index + 1 ] * y +
+				cull_planes[ plane_index + 2 ] * z +
+				cull_planes[ plane_index + 3 ];
+
+			if ( distance < neg_radius ) {
+				visible = false;
+				break;
+			}
+		}
+
+		if ( visible ) {
+			const output_index: usize = @intCast( visible_count.* );
+			cull_visible_indices[ output_index ] = @intCast( i );
+			visible_count.* += 1;
+		}
+	}
+}
+
+fn cull_spheres_frustum_batch_simd( count: usize ) u32 {
+	const Vec = @Vector( SIMD_LANES, f32 );
+	const BoolVec = @Vector( SIMD_LANES, bool );
+	const lanes = SIMD_LANES;
+	var visible_count: u32 = 0;
+	var i: usize = 0;
+
+	while ( i + lanes <= count ) : ( i += lanes ) {
+		const x: Vec = load_vec4( cull_centers_x[ 0.. ], i );
+		const y: Vec = load_vec4( cull_centers_y[ 0.. ], i );
+		const z: Vec = load_vec4( cull_centers_z[ 0.. ], i );
+		const radius: Vec = load_vec4( cull_radii[ 0.. ], i );
+		var visible: BoolVec = @splat( true );
+		var plane_index: usize = 0;
+
+		while ( plane_index < 24 ) : ( plane_index += 4 ) {
+			const nx: Vec = @splat( cull_planes[ plane_index + 0 ] );
+			const ny: Vec = @splat( cull_planes[ plane_index + 1 ] );
+			const nz: Vec = @splat( cull_planes[ plane_index + 2 ] );
+			const constant: Vec = @splat( cull_planes[ plane_index + 3 ] );
+			const distance = nx * x + ny * y + nz * z + constant;
+
+			visible = visible & ( distance >= - radius );
+		}
+
+		inline for ( 0..lanes ) | lane | {
+			if ( visible[ lane ] ) {
+				const output_index: usize = @intCast( visible_count );
+				cull_visible_indices[ output_index ] = @intCast( i + lane );
+				visible_count += 1;
+			}
+		}
+	}
+
+	cull_spheres_frustum_batch_scalar( i, count, &visible_count );
+
+	return visible_count;
 }
 
 pub export fn compose_matrix(
@@ -334,4 +453,16 @@ pub export fn propagate_world_matrices_batch( count: usize ) bool {
 	}
 
 	return true;
+}
+
+pub export fn cull_spheres_frustum_batch( count: usize ) u32 {
+	if ( count > MAX_CULL_BATCH ) return 0;
+
+	if ( builtin.cpu.has( .wasm, .simd128 ) ) {
+		return cull_spheres_frustum_batch_simd( count );
+	}
+
+	var visible_count: u32 = 0;
+	cull_spheres_frustum_batch_scalar( 0, count, &visible_count );
+	return visible_count;
 }

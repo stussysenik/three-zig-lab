@@ -26,3 +26,7 @@ This repo is only useful if a reader can reproduce the result. Every optimizatio
 ## 5. Regressions are valuable findings
 
 A clean negative result is still a result. This repo should keep documenting where Zig does not help. That is part of what makes the positive results believable.
+
+## 6. Baseline choice changes the story, so publish more than one
+
+The new frustum-culling work is a good example. Zig can be dramatically faster than an object-oriented `three.js`-style culling path, and still only moderately faster than a typed-array JS baseline. Both numbers matter. This repo should keep publishing the scene-style comparison and the low-level JS comparison side by side.

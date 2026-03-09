@@ -3876,6 +3876,10 @@ let runtimePromise = null;
 let runtimeBindings = null;
 let runtimeEnabled = false;
 let telemetryEnabled = false;
+let runtimeInfo = Object.freeze( {
+	variant: 'uninitialized',
+	wasmUrl: null
+} );
 
 function createOperationTelemetry() {
 
@@ -3884,7 +3888,9 @@ function createOperationTelemetry() {
 		totalMs: 0,
 		maxMs: 0,
 		lastMs: 0,
-		unitsProcessed: 0
+		unitsProcessed: 0,
+		outputsProduced: 0,
+		lastOutputsProduced: 0
 	};
 
 }
@@ -3901,7 +3907,8 @@ function createTelemetryState() {
 			applyMatrix4: createOperationTelemetry(),
 			setQuaternionFromEuler: createOperationTelemetry(),
 			composeMatricesBatch: createOperationTelemetry(),
-			propagateWorldMatricesBatch: createOperationTelemetry()
+			propagateWorldMatricesBatch: createOperationTelemetry(),
+			cullBoundingSpheresFrustumBatch: createOperationTelemetry()
 		}
 	};
 
@@ -3921,7 +3928,7 @@ function nowMs() {
 
 }
 
-function recordTelemetry( operation, startedAt, unitsProcessed = 1 ) {
+function recordTelemetry( operation, startedAt, unitsProcessed = 1, outputsProduced = 0 ) {
 
 	if ( telemetryEnabled !== true ) return;
 
@@ -3933,6 +3940,8 @@ function recordTelemetry( operation, startedAt, unitsProcessed = 1 ) {
 	telemetry.lastMs = duration;
 	telemetry.maxMs = Math.max( telemetry.maxMs, duration );
 	telemetry.unitsProcessed += unitsProcessed;
+	telemetry.outputsProduced += outputsProduced;
+	telemetry.lastOutputsProduced = outputsProduced;
 
 }
 
@@ -3942,15 +3951,32 @@ function isNodeRuntime() {
 
 }
 
-function getDefaultWasmUrl() {
+function getDefaultWasmUrl( variant = 'scalar' ) {
+
+	const suffix = variant === 'simd' ? '-simd' : '';
 
 	if ( isNodeRuntime() ) {
 
-		return './build/zig/three-wasm-core.wasm';
+		return `./build/zig/three-wasm-core${ suffix }.wasm`;
 
 	}
 
-	return '/build/zig/three-wasm-core.wasm';
+	return `/build/zig/three-wasm-core${ suffix }.wasm`;
+
+}
+
+function createRuntimeInfo( variant, wasmUrl ) {
+
+	return Object.freeze( {
+		variant,
+		wasmUrl
+	} );
+
+}
+
+function shouldReadNodeFile( wasmUrl ) {
+
+	return wasmUrl instanceof URL && wasmUrl.protocol === 'file:' || typeof wasmUrl === 'string' && wasmUrl.startsWith( 'http' ) === false && wasmUrl.startsWith( '/' ) === false;
 
 }
 
@@ -3970,17 +3996,17 @@ async function readNodeFile( url ) {
 
 }
 
-async function loadWasmBytes( options ) {
+async function loadWasmBytes( candidate ) {
 
-	if ( options.wasmBinary != null ) {
+	if ( candidate.wasmBinary != null ) {
 
-		return options.wasmBinary;
+		return candidate.wasmBinary;
 
 	}
 
-	const wasmUrl = options.wasmUrl !== undefined ? options.wasmUrl : getDefaultWasmUrl();
+	const wasmUrl = candidate.wasmUrl;
 
-	if ( isNodeRuntime() && ( wasmUrl instanceof URL && wasmUrl.protocol === 'file:' || typeof wasmUrl === 'string' && wasmUrl.startsWith( 'http' ) === false && wasmUrl.startsWith( '/' ) === false ) ) {
+	if ( isNodeRuntime() && shouldReadNodeFile( wasmUrl ) ) {
 
 		return readNodeFile( wasmUrl );
 
@@ -4001,6 +4027,60 @@ async function loadWasmBytes( options ) {
 	}
 
 	return response.arrayBuffer();
+
+}
+
+function getWasmCandidates( options ) {
+
+	const variant = options.variant !== undefined ? options.variant : 'auto';
+
+	if ( options.wasmBinary != null ) {
+
+		return [ {
+			variant: variant === 'auto' ? 'custom' : variant,
+			wasmBinary: options.wasmBinary,
+			wasmUrl: options.wasmUrl !== undefined ? options.wasmUrl : null
+		} ];
+
+	}
+
+	if ( options.wasmUrl != null ) {
+
+		return [ {
+			variant: variant === 'auto' ? 'custom' : variant,
+			wasmUrl: options.wasmUrl
+		} ];
+
+	}
+
+	if ( variant === 'scalar' ) {
+
+		return [ {
+			variant: 'scalar',
+			wasmUrl: getDefaultWasmUrl( 'scalar' )
+		} ];
+
+	}
+
+	if ( variant === 'simd' ) {
+
+		return [ {
+			variant: 'simd',
+			wasmUrl: getDefaultWasmUrl( 'simd' )
+		} ];
+
+	}
+
+	return [
+		{
+			variant: 'simd',
+			wasmUrl: getDefaultWasmUrl( 'simd' )
+		},
+		{
+			variant: 'scalar',
+			wasmUrl: getDefaultWasmUrl( 'scalar' )
+		}
+	];
 
 }
 
@@ -4030,6 +4110,18 @@ function createBindings( instance ) {
 
 	}
 
+	function getFloat32View( ptr, length ) {
+
+		return new Float32Array( exports$1.memory.buffer, ptr, length );
+
+	}
+
+	function getUint32View( ptr, length ) {
+
+		return new Uint32Array( exports$1.memory.buffer, ptr, length );
+
+	}
+
 	let matrixA = getFloat64View( exports$1.get_matrix_a_ptr(), 16 );
 	let matrixB = getFloat64View( exports$1.get_matrix_b_ptr(), 16 );
 	let matrixOut = getFloat64View( exports$1.get_matrix_out_ptr(), 16 );
@@ -4042,6 +4134,12 @@ function createBindings( instance ) {
 	let batchParentIndices = getInt32View( exports$1.get_batch_parent_indices_ptr(), exports$1.get_batch_capacity() );
 	let batchLocalMatrices = getFloat64View( exports$1.get_batch_local_matrices_ptr(), exports$1.get_batch_capacity() * 16 );
 	let batchWorldMatrices = getFloat64View( exports$1.get_batch_world_matrices_ptr(), exports$1.get_batch_capacity() * 16 );
+	let cullPlanes = getFloat32View( exports$1.get_cull_planes_ptr(), 24 );
+	let cullCentersX = getFloat32View( exports$1.get_cull_centers_x_ptr(), exports$1.get_cull_capacity() );
+	let cullCentersY = getFloat32View( exports$1.get_cull_centers_y_ptr(), exports$1.get_cull_capacity() );
+	let cullCentersZ = getFloat32View( exports$1.get_cull_centers_z_ptr(), exports$1.get_cull_capacity() );
+	let cullRadii = getFloat32View( exports$1.get_cull_radii_ptr(), exports$1.get_cull_capacity() );
+	let cullVisibleIndices = getUint32View( exports$1.get_cull_visible_indices_ptr(), exports$1.get_cull_capacity() );
 
 	function refreshViews() {
 
@@ -4059,6 +4157,12 @@ function createBindings( instance ) {
 		batchParentIndices = getInt32View( exports$1.get_batch_parent_indices_ptr(), exports$1.get_batch_capacity() );
 		batchLocalMatrices = getFloat64View( exports$1.get_batch_local_matrices_ptr(), exports$1.get_batch_capacity() * 16 );
 		batchWorldMatrices = getFloat64View( exports$1.get_batch_world_matrices_ptr(), exports$1.get_batch_capacity() * 16 );
+		cullPlanes = getFloat32View( exports$1.get_cull_planes_ptr(), 24 );
+		cullCentersX = getFloat32View( exports$1.get_cull_centers_x_ptr(), exports$1.get_cull_capacity() );
+		cullCentersY = getFloat32View( exports$1.get_cull_centers_y_ptr(), exports$1.get_cull_capacity() );
+		cullCentersZ = getFloat32View( exports$1.get_cull_centers_z_ptr(), exports$1.get_cull_capacity() );
+		cullRadii = getFloat32View( exports$1.get_cull_radii_ptr(), exports$1.get_cull_capacity() );
+		cullVisibleIndices = getUint32View( exports$1.get_cull_visible_indices_ptr(), exports$1.get_cull_capacity() );
 
 	}
 
@@ -4200,6 +4304,49 @@ function createBindings( instance ) {
 			output.set( batchWorldMatrices.subarray( 0, count * 16 ) );
 			recordTelemetry( 'propagateWorldMatricesBatch', startedAt, count );
 
+		},
+
+		cullBoundingSpheresFrustumBatch( planes, centersX, centersY, centersZ, radii, visibleIndices, count ) {
+
+			const startedAt = nowMs();
+			refreshViews();
+
+			if ( count > exports$1.get_cull_capacity() ) {
+
+				throw new Error( `ThreeZigRuntime: cull batch size ${ count } exceeds capacity ${ exports$1.get_cull_capacity() }.` );
+
+			}
+
+			if ( planes.length < 24 ) {
+
+				throw new Error( `ThreeZigRuntime: planes length ${ planes.length } is smaller than 24.` );
+
+			}
+
+			if ( centersX.length < count || centersY.length < count || centersZ.length < count || radii.length < count ) {
+
+				throw new Error( 'ThreeZigRuntime: culling inputs are smaller than count.' );
+
+			}
+
+			if ( visibleIndices.length < count ) {
+
+				throw new Error( `ThreeZigRuntime: visibleIndices length ${ visibleIndices.length } is smaller than count ${ count }.` );
+
+			}
+
+			cullPlanes.set( planes.subarray( 0, 24 ) );
+			cullCentersX.set( centersX.subarray( 0, count ) );
+			cullCentersY.set( centersY.subarray( 0, count ) );
+			cullCentersZ.set( centersZ.subarray( 0, count ) );
+			cullRadii.set( radii.subarray( 0, count ) );
+
+			const visibleCount = exports$1.cull_spheres_frustum_batch( count );
+			visibleIndices.set( cullVisibleIndices.subarray( 0, visibleCount ), 0 );
+			recordTelemetry( 'cullBoundingSpheresFrustumBatch', startedAt, count, visibleCount );
+
+			return visibleCount;
+
 		}
 	} );
 
@@ -4207,17 +4354,44 @@ function createBindings( instance ) {
 
 async function initThreeZigRuntime( options = {} ) {
 
-	if ( runtimePromise === null ) {
+	const requestedVariant = options.variant !== undefined ? options.variant : 'auto';
+	const shouldReload = options.reload === true || runtimeBindings !== null && requestedVariant !== 'auto' && runtimeInfo.variant !== requestedVariant;
+
+	if ( runtimePromise === null || shouldReload ) {
 
 		runtimePromise = ( async () => {
 
-			const wasmBytes = await loadWasmBytes( options );
-			const { instance } = await WebAssembly.instantiate( wasmBytes, {} );
+			const candidates = getWasmCandidates( options );
+			let lastError = null;
 
-			runtimeBindings = createBindings( instance );
-			telemetryState.runtimeInitializations ++;
+			for ( const candidate of candidates ) {
 
-			return runtimeBindings;
+				try {
+
+					const wasmBytes = await loadWasmBytes( candidate );
+					const { instance } = await WebAssembly.instantiate( wasmBytes, {} );
+
+					runtimeBindings = createBindings( instance );
+					runtimeInfo = createRuntimeInfo( candidate.variant, candidate.wasmUrl !== undefined ? candidate.wasmUrl : null );
+					telemetryState.runtimeInitializations ++;
+
+					return runtimeBindings;
+
+				} catch ( error ) {
+
+					lastError = error;
+
+					if ( candidates.length === 1 || candidate.variant !== 'simd' ) {
+
+						throw error;
+
+					}
+
+				}
+
+			}
+
+			throw lastError !== null ? lastError : new Error( 'ThreeZigRuntime: failed to initialize any WASM runtime candidate.' );
 
 		} )();
 
@@ -4263,6 +4437,12 @@ function getActiveThreeZigRuntime() {
 
 }
 
+function getThreeZigRuntimeInfo() {
+
+	return runtimeInfo;
+
+}
+
 function composeMatricesBatchWithZig( positions, quaternions, scales, output, count ) {
 
 	if ( runtimeBindings === null ) {
@@ -4284,6 +4464,18 @@ function propagateWorldMatricesBatchWithZig( parentIndices, localMatrices, outpu
 	}
 
 	runtimeBindings.propagateWorldMatricesBatch( parentIndices, localMatrices, output, count );
+
+}
+
+function cullBoundingSpheresFrustumBatchWithZig( planes, centersX, centersY, centersZ, radii, visibleIndices, count ) {
+
+	if ( runtimeBindings === null ) {
+
+		throw new Error( 'ThreeZigRuntime: initialize the runtime before using batched Zig helpers.' );
+
+	}
+
+	return runtimeBindings.cullBoundingSpheresFrustumBatch( planes, centersX, centersY, centersZ, radii, visibleIndices, count );
 
 }
 
@@ -4311,13 +4503,17 @@ function getThreeZigTelemetrySnapshot() {
 			averageMs: telemetry.calls > 0 ? telemetry.totalMs / telemetry.calls : 0,
 			maxMs: telemetry.maxMs,
 			lastMs: telemetry.lastMs,
-			unitsProcessed: telemetry.unitsProcessed
+			unitsProcessed: telemetry.unitsProcessed,
+			outputsProduced: telemetry.outputsProduced,
+			lastOutputsProduced: telemetry.lastOutputsProduced
 		};
 
 	}
 
 	return {
 		enabled: telemetryEnabled,
+		runtimeVariant: runtimeInfo.variant,
+		runtimeWasmUrl: runtimeInfo.wasmUrl,
 		runtimeInitializations: telemetryState.runtimeInitializations,
 		runtimeEnables: telemetryState.runtimeEnables,
 		runtimeDisables: telemetryState.runtimeDisables,
@@ -57489,6 +57685,45 @@ class Line3 {
 
 }
 
+function extractFrustumPlanes( frustum, output = new Float32Array( 24 ) ) {
+
+	if ( output.length < 24 ) {
+
+		throw new Error( `ZigLab.extractFrustumPlanes: output length ${ output.length } is smaller than 24.` );
+
+	}
+
+	const planes = frustum.planes;
+
+	for ( let i = 0; i < 6; i ++ ) {
+
+		const plane = planes[ i ];
+		const offset = i * 4;
+
+		output[ offset + 0 ] = plane.normal.x;
+		output[ offset + 1 ] = plane.normal.y;
+		output[ offset + 2 ] = plane.normal.z;
+		output[ offset + 3 ] = plane.constant;
+
+	}
+
+	return output;
+
+}
+
+function cullBoundingSpheresFrustumBatch( planes, centersX, centersY, centersZ, radii, visibleIndices, count ) {
+
+	return cullBoundingSpheresFrustumBatchWithZig( planes, centersX, centersY, centersZ, radii, visibleIndices, count );
+
+}
+
+const ZigLab = Object.freeze( {
+	initRuntime: initThreeZigRuntime,
+	getRuntimeInfo: getThreeZigRuntimeInfo,
+	extractFrustumPlanes,
+	cullBoundingSpheresFrustumBatch
+} );
+
 const _vector$3 = /*@__PURE__*/ new Vector3();
 
 /**
@@ -60055,4 +60290,4 @@ if ( typeof window !== 'undefined' ) {
 
 }
 
-export { ACESFilmicToneMapping, AddEquation, AddOperation, AdditiveAnimationBlendMode, AdditiveBlending, AgXToneMapping, AlphaFormat, AlwaysCompare, AlwaysDepth, AlwaysStencilFunc, AmbientLight, AnimationAction, AnimationClip, AnimationLoader, AnimationMixer, AnimationObjectGroup, AnimationUtils, ArcCurve, ArrayCamera, ArrowHelper, AttachedBindMode, Audio, AudioAnalyser, AudioContext, AudioListener, AudioLoader, AxesHelper, BackSide, BasicDepthPacking, BasicShadowMap, BatchedMesh, BezierInterpolant, Bone, BooleanKeyframeTrack, Box2, Box3, Box3Helper, BoxGeometry, BoxHelper, BufferAttribute, BufferGeometry, BufferGeometryLoader, ByteType, Cache, Camera, CameraHelper, CanvasTexture, CapsuleGeometry, CatmullRomCurve3, CineonToneMapping, CircleGeometry, ClampToEdgeWrapping, Clock, Color, ColorKeyframeTrack, ColorManagement, Compatibility, CompressedArrayTexture, CompressedCubeTexture, CompressedTexture, CompressedTextureLoader, ConeGeometry, ConstantAlphaFactor, ConstantColorFactor, Controls, CubeCamera, CubeDepthTexture, CubeReflectionMapping, CubeRefractionMapping, CubeTexture, CubeTextureLoader, CubeUVReflectionMapping, CubicBezierCurve, CubicBezierCurve3, CubicInterpolant, CullFaceBack, CullFaceFront, CullFaceFrontBack, CullFaceNone, Curve, CurvePath, CustomBlending, CustomToneMapping, CylinderGeometry, Cylindrical, Data3DTexture, DataArrayTexture, DataTexture, DataTextureLoader, DataUtils, DecrementStencilOp, DecrementWrapStencilOp, DefaultLoadingManager, DepthFormat, DepthStencilFormat, DepthTexture, DetachedBindMode, DirectionalLight, DirectionalLightHelper, DiscreteInterpolant, DodecahedronGeometry, DoubleSide, DstAlphaFactor, DstColorFactor, DynamicCopyUsage, DynamicDrawUsage, DynamicReadUsage, EdgesGeometry, EllipseCurve, EqualCompare, EqualDepth, EqualStencilFunc, EquirectangularReflectionMapping, EquirectangularRefractionMapping, Euler, EventDispatcher, ExternalTexture, ExtrudeGeometry, FileLoader, Float16BufferAttribute, Float32BufferAttribute, FloatType, Fog, FogExp2, FramebufferTexture, FrontSide, Frustum, FrustumArray, GLBufferAttribute, GLSL1, GLSL3, GreaterCompare, GreaterDepth, GreaterEqualCompare, GreaterEqualDepth, GreaterEqualStencilFunc, GreaterStencilFunc, GridHelper, Group, HalfFloatType, HemisphereLight, HemisphereLightHelper, IcosahedronGeometry, ImageBitmapLoader, ImageLoader, ImageUtils, IncrementStencilOp, IncrementWrapStencilOp, InstancedBufferAttribute, InstancedBufferGeometry, InstancedInterleavedBuffer, InstancedMesh, Int16BufferAttribute, Int32BufferAttribute, Int8BufferAttribute, IntType, InterleavedBuffer, InterleavedBufferAttribute, Interpolant, InterpolateBezier, InterpolateDiscrete, InterpolateLinear, InterpolateSmooth, InterpolationSamplingMode, InterpolationSamplingType, InvertStencilOp, KeepStencilOp, KeyframeTrack, LOD, LatheGeometry, Layers, LessCompare, LessDepth, LessEqualCompare, LessEqualDepth, LessEqualStencilFunc, LessStencilFunc, Light, LightProbe, Line, Line3, LineBasicMaterial, LineCurve, LineCurve3, LineDashedMaterial, LineLoop, LineSegments, LinearFilter, LinearInterpolant, LinearMipMapLinearFilter, LinearMipMapNearestFilter, LinearMipmapLinearFilter, LinearMipmapNearestFilter, LinearSRGBColorSpace, LinearToneMapping, LinearTransfer, Loader, LoaderUtils, LoadingManager, LoopOnce, LoopPingPong, LoopRepeat, MOUSE, Material, MaterialBlending, MaterialLoader, MathUtils, Matrix2, Matrix3, Matrix4, MaxEquation, Mesh, MeshBasicMaterial, MeshDepthMaterial, MeshDistanceMaterial, MeshLambertMaterial, MeshMatcapMaterial, MeshNormalMaterial, MeshPhongMaterial, MeshPhysicalMaterial, MeshStandardMaterial, MeshToonMaterial, MinEquation, MirroredRepeatWrapping, MixOperation, MultiplyBlending, MultiplyOperation, NearestFilter, NearestMipMapLinearFilter, NearestMipMapNearestFilter, NearestMipmapLinearFilter, NearestMipmapNearestFilter, NeutralToneMapping, NeverCompare, NeverDepth, NeverStencilFunc, NoBlending, NoColorSpace, NoNormalPacking, NoToneMapping, NormalAnimationBlendMode, NormalBlending, NormalGAPacking, NormalRGPacking, NotEqualCompare, NotEqualDepth, NotEqualStencilFunc, NumberKeyframeTrack, Object3D, ObjectLoader, ObjectSpaceNormalMap, OctahedronGeometry, OneFactor, OneMinusConstantAlphaFactor, OneMinusConstantColorFactor, OneMinusDstAlphaFactor, OneMinusDstColorFactor, OneMinusSrcAlphaFactor, OneMinusSrcColorFactor, OrthographicCamera, PCFShadowMap, PCFSoftShadowMap, Path, PerspectiveCamera, Plane, PlaneGeometry, PlaneHelper, PointLight, PointLightHelper, Points, PointsMaterial, PolarGridHelper, PolyhedronGeometry, PositionalAudio, PropertyBinding, PropertyMixer, QuadraticBezierCurve, QuadraticBezierCurve3, Quaternion, QuaternionKeyframeTrack, QuaternionLinearInterpolant, R11_EAC_Format, RAD2DEG, RED_GREEN_RGTC2_Format, RED_RGTC1_Format, REVISION, RG11_EAC_Format, RGBADepthPacking, RGBAFormat, RGBAIntegerFormat, RGBA_ASTC_10x10_Format, RGBA_ASTC_10x5_Format, RGBA_ASTC_10x6_Format, RGBA_ASTC_10x8_Format, RGBA_ASTC_12x10_Format, RGBA_ASTC_12x12_Format, RGBA_ASTC_4x4_Format, RGBA_ASTC_5x4_Format, RGBA_ASTC_5x5_Format, RGBA_ASTC_6x5_Format, RGBA_ASTC_6x6_Format, RGBA_ASTC_8x5_Format, RGBA_ASTC_8x6_Format, RGBA_ASTC_8x8_Format, RGBA_BPTC_Format, RGBA_ETC2_EAC_Format, RGBA_PVRTC_2BPPV1_Format, RGBA_PVRTC_4BPPV1_Format, RGBA_S3TC_DXT1_Format, RGBA_S3TC_DXT3_Format, RGBA_S3TC_DXT5_Format, RGBDepthPacking, RGBFormat, RGBIntegerFormat, RGB_BPTC_SIGNED_Format, RGB_BPTC_UNSIGNED_Format, RGB_ETC1_Format, RGB_ETC2_Format, RGB_PVRTC_2BPPV1_Format, RGB_PVRTC_4BPPV1_Format, RGB_S3TC_DXT1_Format, RGDepthPacking, RGFormat, RGIntegerFormat, RawShaderMaterial, Ray, Raycaster, RectAreaLight, RedFormat, RedIntegerFormat, ReinhardToneMapping, RenderTarget, RenderTarget3D, RepeatWrapping, ReplaceStencilOp, ReverseSubtractEquation, ReversedDepthFuncs, RingGeometry, SIGNED_R11_EAC_Format, SIGNED_RED_GREEN_RGTC2_Format, SIGNED_RED_RGTC1_Format, SIGNED_RG11_EAC_Format, SRGBColorSpace, SRGBTransfer, Scene, ShaderMaterial, ShadowMaterial, Shape, ShapeGeometry, ShapePath, ShapeUtils, ShortType, Skeleton, SkeletonHelper, SkinnedMesh, Source, Sphere, SphereGeometry, Spherical, SphericalHarmonics3, SplineCurve, SpotLight, SpotLightHelper, Sprite, SpriteMaterial, SrcAlphaFactor, SrcAlphaSaturateFactor, SrcColorFactor, StaticCopyUsage, StaticDrawUsage, StaticReadUsage, StereoCamera, StreamCopyUsage, StreamDrawUsage, StreamReadUsage, StringKeyframeTrack, SubtractEquation, SubtractiveBlending, TOUCH, TangentSpaceNormalMap, TetrahedronGeometry, Texture, TextureLoader, TextureUtils, Timer, TimestampQuery, TorusGeometry, TorusKnotGeometry, Triangle, TriangleFanDrawMode, TriangleStripDrawMode, TrianglesDrawMode, TubeGeometry, UVMapping, Uint16BufferAttribute, Uint32BufferAttribute, Uint8BufferAttribute, Uint8ClampedBufferAttribute, Uniform, UniformsGroup, UniformsUtils, UnsignedByteType, UnsignedInt101111Type, UnsignedInt248Type, UnsignedInt5999Type, UnsignedIntType, UnsignedShort4444Type, UnsignedShort5551Type, UnsignedShortType, VSMShadowMap, Vector2, Vector3, Vector4, VectorKeyframeTrack, VideoFrameTexture, VideoTexture, WebGL3DRenderTarget, WebGLArrayRenderTarget, WebGLCoordinateSystem, WebGLRenderTarget, WebGPUCoordinateSystem, WebXRController, WireframeGeometry, WrapAroundEnding, ZeroCurvatureEnding, ZeroFactor, ZeroSlopeEnding, ZeroStencilOp, cloneUniforms, composeMatricesBatchWithZig, createCanvasElement, createElementNS, disableThreeZigRuntime, enableThreeZigRuntime, error, getByteLength, getConsoleFunction, getThreeZigTelemetrySnapshot, getUnlitUniformColorSpace, initThreeZigRuntime, isThreeZigRuntimeActive, isTypedArray, log, mergeUniforms, probeAsync, propagateWorldMatricesBatchWithZig, resetThreeZigTelemetry, setConsoleFunction, setThreeZigTelemetryEnabled, warn, warnOnce, yieldToMain };
+export { ACESFilmicToneMapping, AddEquation, AddOperation, AdditiveAnimationBlendMode, AdditiveBlending, AgXToneMapping, AlphaFormat, AlwaysCompare, AlwaysDepth, AlwaysStencilFunc, AmbientLight, AnimationAction, AnimationClip, AnimationLoader, AnimationMixer, AnimationObjectGroup, AnimationUtils, ArcCurve, ArrayCamera, ArrowHelper, AttachedBindMode, Audio, AudioAnalyser, AudioContext, AudioListener, AudioLoader, AxesHelper, BackSide, BasicDepthPacking, BasicShadowMap, BatchedMesh, BezierInterpolant, Bone, BooleanKeyframeTrack, Box2, Box3, Box3Helper, BoxGeometry, BoxHelper, BufferAttribute, BufferGeometry, BufferGeometryLoader, ByteType, Cache, Camera, CameraHelper, CanvasTexture, CapsuleGeometry, CatmullRomCurve3, CineonToneMapping, CircleGeometry, ClampToEdgeWrapping, Clock, Color, ColorKeyframeTrack, ColorManagement, Compatibility, CompressedArrayTexture, CompressedCubeTexture, CompressedTexture, CompressedTextureLoader, ConeGeometry, ConstantAlphaFactor, ConstantColorFactor, Controls, CubeCamera, CubeDepthTexture, CubeReflectionMapping, CubeRefractionMapping, CubeTexture, CubeTextureLoader, CubeUVReflectionMapping, CubicBezierCurve, CubicBezierCurve3, CubicInterpolant, CullFaceBack, CullFaceFront, CullFaceFrontBack, CullFaceNone, Curve, CurvePath, CustomBlending, CustomToneMapping, CylinderGeometry, Cylindrical, Data3DTexture, DataArrayTexture, DataTexture, DataTextureLoader, DataUtils, DecrementStencilOp, DecrementWrapStencilOp, DefaultLoadingManager, DepthFormat, DepthStencilFormat, DepthTexture, DetachedBindMode, DirectionalLight, DirectionalLightHelper, DiscreteInterpolant, DodecahedronGeometry, DoubleSide, DstAlphaFactor, DstColorFactor, DynamicCopyUsage, DynamicDrawUsage, DynamicReadUsage, EdgesGeometry, EllipseCurve, EqualCompare, EqualDepth, EqualStencilFunc, EquirectangularReflectionMapping, EquirectangularRefractionMapping, Euler, EventDispatcher, ExternalTexture, ExtrudeGeometry, FileLoader, Float16BufferAttribute, Float32BufferAttribute, FloatType, Fog, FogExp2, FramebufferTexture, FrontSide, Frustum, FrustumArray, GLBufferAttribute, GLSL1, GLSL3, GreaterCompare, GreaterDepth, GreaterEqualCompare, GreaterEqualDepth, GreaterEqualStencilFunc, GreaterStencilFunc, GridHelper, Group, HalfFloatType, HemisphereLight, HemisphereLightHelper, IcosahedronGeometry, ImageBitmapLoader, ImageLoader, ImageUtils, IncrementStencilOp, IncrementWrapStencilOp, InstancedBufferAttribute, InstancedBufferGeometry, InstancedInterleavedBuffer, InstancedMesh, Int16BufferAttribute, Int32BufferAttribute, Int8BufferAttribute, IntType, InterleavedBuffer, InterleavedBufferAttribute, Interpolant, InterpolateBezier, InterpolateDiscrete, InterpolateLinear, InterpolateSmooth, InterpolationSamplingMode, InterpolationSamplingType, InvertStencilOp, KeepStencilOp, KeyframeTrack, LOD, LatheGeometry, Layers, LessCompare, LessDepth, LessEqualCompare, LessEqualDepth, LessEqualStencilFunc, LessStencilFunc, Light, LightProbe, Line, Line3, LineBasicMaterial, LineCurve, LineCurve3, LineDashedMaterial, LineLoop, LineSegments, LinearFilter, LinearInterpolant, LinearMipMapLinearFilter, LinearMipMapNearestFilter, LinearMipmapLinearFilter, LinearMipmapNearestFilter, LinearSRGBColorSpace, LinearToneMapping, LinearTransfer, Loader, LoaderUtils, LoadingManager, LoopOnce, LoopPingPong, LoopRepeat, MOUSE, Material, MaterialBlending, MaterialLoader, MathUtils, Matrix2, Matrix3, Matrix4, MaxEquation, Mesh, MeshBasicMaterial, MeshDepthMaterial, MeshDistanceMaterial, MeshLambertMaterial, MeshMatcapMaterial, MeshNormalMaterial, MeshPhongMaterial, MeshPhysicalMaterial, MeshStandardMaterial, MeshToonMaterial, MinEquation, MirroredRepeatWrapping, MixOperation, MultiplyBlending, MultiplyOperation, NearestFilter, NearestMipMapLinearFilter, NearestMipMapNearestFilter, NearestMipmapLinearFilter, NearestMipmapNearestFilter, NeutralToneMapping, NeverCompare, NeverDepth, NeverStencilFunc, NoBlending, NoColorSpace, NoNormalPacking, NoToneMapping, NormalAnimationBlendMode, NormalBlending, NormalGAPacking, NormalRGPacking, NotEqualCompare, NotEqualDepth, NotEqualStencilFunc, NumberKeyframeTrack, Object3D, ObjectLoader, ObjectSpaceNormalMap, OctahedronGeometry, OneFactor, OneMinusConstantAlphaFactor, OneMinusConstantColorFactor, OneMinusDstAlphaFactor, OneMinusDstColorFactor, OneMinusSrcAlphaFactor, OneMinusSrcColorFactor, OrthographicCamera, PCFShadowMap, PCFSoftShadowMap, Path, PerspectiveCamera, Plane, PlaneGeometry, PlaneHelper, PointLight, PointLightHelper, Points, PointsMaterial, PolarGridHelper, PolyhedronGeometry, PositionalAudio, PropertyBinding, PropertyMixer, QuadraticBezierCurve, QuadraticBezierCurve3, Quaternion, QuaternionKeyframeTrack, QuaternionLinearInterpolant, R11_EAC_Format, RAD2DEG, RED_GREEN_RGTC2_Format, RED_RGTC1_Format, REVISION, RG11_EAC_Format, RGBADepthPacking, RGBAFormat, RGBAIntegerFormat, RGBA_ASTC_10x10_Format, RGBA_ASTC_10x5_Format, RGBA_ASTC_10x6_Format, RGBA_ASTC_10x8_Format, RGBA_ASTC_12x10_Format, RGBA_ASTC_12x12_Format, RGBA_ASTC_4x4_Format, RGBA_ASTC_5x4_Format, RGBA_ASTC_5x5_Format, RGBA_ASTC_6x5_Format, RGBA_ASTC_6x6_Format, RGBA_ASTC_8x5_Format, RGBA_ASTC_8x6_Format, RGBA_ASTC_8x8_Format, RGBA_BPTC_Format, RGBA_ETC2_EAC_Format, RGBA_PVRTC_2BPPV1_Format, RGBA_PVRTC_4BPPV1_Format, RGBA_S3TC_DXT1_Format, RGBA_S3TC_DXT3_Format, RGBA_S3TC_DXT5_Format, RGBDepthPacking, RGBFormat, RGBIntegerFormat, RGB_BPTC_SIGNED_Format, RGB_BPTC_UNSIGNED_Format, RGB_ETC1_Format, RGB_ETC2_Format, RGB_PVRTC_2BPPV1_Format, RGB_PVRTC_4BPPV1_Format, RGB_S3TC_DXT1_Format, RGDepthPacking, RGFormat, RGIntegerFormat, RawShaderMaterial, Ray, Raycaster, RectAreaLight, RedFormat, RedIntegerFormat, ReinhardToneMapping, RenderTarget, RenderTarget3D, RepeatWrapping, ReplaceStencilOp, ReverseSubtractEquation, ReversedDepthFuncs, RingGeometry, SIGNED_R11_EAC_Format, SIGNED_RED_GREEN_RGTC2_Format, SIGNED_RED_RGTC1_Format, SIGNED_RG11_EAC_Format, SRGBColorSpace, SRGBTransfer, Scene, ShaderMaterial, ShadowMaterial, Shape, ShapeGeometry, ShapePath, ShapeUtils, ShortType, Skeleton, SkeletonHelper, SkinnedMesh, Source, Sphere, SphereGeometry, Spherical, SphericalHarmonics3, SplineCurve, SpotLight, SpotLightHelper, Sprite, SpriteMaterial, SrcAlphaFactor, SrcAlphaSaturateFactor, SrcColorFactor, StaticCopyUsage, StaticDrawUsage, StaticReadUsage, StereoCamera, StreamCopyUsage, StreamDrawUsage, StreamReadUsage, StringKeyframeTrack, SubtractEquation, SubtractiveBlending, TOUCH, TangentSpaceNormalMap, TetrahedronGeometry, Texture, TextureLoader, TextureUtils, Timer, TimestampQuery, TorusGeometry, TorusKnotGeometry, Triangle, TriangleFanDrawMode, TriangleStripDrawMode, TrianglesDrawMode, TubeGeometry, UVMapping, Uint16BufferAttribute, Uint32BufferAttribute, Uint8BufferAttribute, Uint8ClampedBufferAttribute, Uniform, UniformsGroup, UniformsUtils, UnsignedByteType, UnsignedInt101111Type, UnsignedInt248Type, UnsignedInt5999Type, UnsignedIntType, UnsignedShort4444Type, UnsignedShort5551Type, UnsignedShortType, VSMShadowMap, Vector2, Vector3, Vector4, VectorKeyframeTrack, VideoFrameTexture, VideoTexture, WebGL3DRenderTarget, WebGLArrayRenderTarget, WebGLCoordinateSystem, WebGLRenderTarget, WebGPUCoordinateSystem, WebXRController, WireframeGeometry, WrapAroundEnding, ZeroCurvatureEnding, ZeroFactor, ZeroSlopeEnding, ZeroStencilOp, ZigLab, cloneUniforms, composeMatricesBatchWithZig, createCanvasElement, createElementNS, cullBoundingSpheresFrustumBatchWithZig, disableThreeZigRuntime, enableThreeZigRuntime, error, getByteLength, getConsoleFunction, getThreeZigRuntimeInfo, getThreeZigTelemetrySnapshot, getUnlitUniformColorSpace, initThreeZigRuntime, isThreeZigRuntimeActive, isTypedArray, log, mergeUniforms, probeAsync, propagateWorldMatricesBatchWithZig, resetThreeZigTelemetry, setConsoleFunction, setThreeZigTelemetryEnabled, warn, warnOnce, yieldToMain };
