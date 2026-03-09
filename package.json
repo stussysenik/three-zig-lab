@@ -1,7 +1,7 @@
 {
-  "name": "three",
+  "name": "three-zig-lab",
   "version": "0.183.1",
-  "description": "JavaScript 3D library",
+  "description": "Evidence-driven Zig/WASM research fork of three.js",
   "type": "module",
   "main": "./build/three.cjs",
   "module": "./build/three.module.js",
@@ -20,7 +20,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/mrdoob/three.js"
+    "url": "https://github.com/stussysenik/three.js"
   },
   "sideEffects": [
     "./src/nodes/**/*"
@@ -45,10 +45,12 @@
   "scripts": {
     "start": "npm run dev",
     "test": "npm run lint && npm run test-unit && npm run test-unit-addons",
-    "build": "rollup -c utils/build/rollup.config.js",
+    "build": "npm run build-zig-core && rollup -c utils/build/rollup.config.js",
     "build-docs": "jsdoc -c utils/docs/jsdoc.config.json && npm run build-llms",
     "build-llms": "node utils/llms/build.js",
-    "build-module": "rollup -c utils/build/rollup.config.js --configOnlyModule",
+    "build-module": "npm run build-zig-core && rollup -c utils/build/rollup.config.js --configOnlyModule",
+    "build-zig-core": "node utils/build/zig-core.mjs",
+    "benchmark-zig": "npm run build-zig-core && node utils/benchmark/zig-runtime.mjs",
     "dev": "node utils/build/dev.js && node utils/server.js -p 8080",
     "preview": "node utils/build/preview.js",
     "lint-core": "eslint src",
@@ -60,7 +62,7 @@
     "lint-utils": "eslint utils",
     "lint": "npm run lint-core",
     "lint-fix": "npm run lint-core -- --fix && npm run lint-addons -- --fix && npm run lint-examples -- --fix && npm run lint-editor -- --fix && npm run lint-manual -- --fix && npm run lint-test -- --fix && npm run lint-utils -- --fix",
-    "test-unit": "qunit test/unit/three.source.unit.js",
+    "test-unit": "npm run build-zig-core && qunit test/unit/three.source.unit.js",
     "test-unit-addons": "qunit test/unit/three.addons.unit.js",
     "test-e2e": "node test/e2e/puppeteer.js",
     "test-e2e-cov": "node test/e2e/check-coverage.js",
@@ -71,8 +73,13 @@
   "keywords": [
     "three",
     "three.js",
+    "three-zig-lab",
     "javascript",
     "3d",
+    "zig",
+    "wasm",
+    "webassembly",
+    "benchmarking",
     "virtual-reality",
     "augmented-reality",
     "webgl",
@@ -84,12 +91,12 @@
     "svg",
     "html5"
   ],
-  "author": "mrdoob",
+  "author": "stussysenik and three.js contributors",
   "license": "MIT",
   "bugs": {
-    "url": "https://github.com/mrdoob/three.js/issues"
+    "url": "https://github.com/stussysenik/three.js/issues"
   },
-  "homepage": "https://threejs.org/",
+  "homepage": "https://github.com/stussysenik/three.js",
   "devDependencies": {
     "@eslint/js": "^9.0.0",
     "@rollup/plugin-node-resolve": "^16.0.0",

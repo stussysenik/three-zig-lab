@@ -1,85 +1,90 @@
-# three.js
+# three-zig-lab
 
-[![NPM Package][npm]][npm-url]
-[![Build Size][build-size]][build-size-url]
-[![NPM Downloads][npm-downloads]][npmtrends-url]
-[![jsDelivr Downloads][jsdelivr-downloads]][jsdelivr-url]
-[![Discord][discord]][discord-url]
+Evidence-driven Zig/WASM acceleration experiments for `three.js`.
 
-#### JavaScript 3D library
+This repository is a public learning lab built on top of a `three.js` fork. The goal is not to vaguely “rewrite three.js in Zig”. The goal is to answer a sharper question with code and benchmarks: **which parts of the three.js execution model actually benefit from Zig/WASM, under which workload shapes, and by how much?**
 
-The aim of the project is to create an easy-to-use, lightweight, cross-browser, general-purpose 3D library. The current builds only include WebGL and WebGPU renderers but SVG and CSS3D renderers are also available as addons.
+## Current status
 
-[Examples](https://threejs.org/examples/) &mdash;
-[Docs](https://threejs.org/docs/) &mdash;
-[Manual](https://threejs.org/manual/) &mdash;
-[Wiki](https://github.com/mrdoob/three.js/wiki) &mdash;
-[Migrating](https://github.com/mrdoob/three.js/wiki/Migration-Guide) &mdash;
-[Questions](https://stackoverflow.com/questions/tagged/three.js) &mdash;
-[Forum](https://discourse.threejs.org/) &mdash;
-[Discord](https://discord.gg/56GBJwAnUS)
+The repo already has one important lesson:
 
-### Usage
+- fine-grained JS to WASM hooks are usually regressions
+- dense batch kernels can be real wins
+- every claim in this repo should be backed by parity tests and benchmark output
 
-This code creates a scene, a camera, and a geometric cube, and it adds the cube to the scene. It then creates a `WebGL` renderer for the scene and camera, and it adds that viewport to the `document.body` element. Finally, it animates the cube within the scene for the camera.
+Reference run on `darwin arm64`, Node `v22.22.0`:
 
-```javascript
-import * as THREE from 'three';
+| Benchmark | JS median | Zig median | Outcome |
+| --- | ---: | ---: | --- |
+| `Quaternion.setFromEuler` | `3.05 ms` | `16.38 ms` | `437%` slower |
+| `Matrix4.compose` | `1.01 ms` | `13.00 ms` | `1190%` slower |
+| `Matrix4.multiplyMatrices` | `2.30 ms` | `18.73 ms` | `714%` slower |
+| `Vector3.applyMatrix4` | `0.87 ms` | `13.76 ms` | `1491%` slower |
+| `composeMatricesBatchWithZig` | `26.26 ms` | `5.66 ms` | `4.64x` faster |
+| `propagateWorldMatricesBatchWithZig` | `17.33 ms` | `11.29 ms` | `1.53x` faster |
 
-const width = window.innerWidth, height = window.innerHeight;
+## Learning path
 
-// init
+If you are new to this repo, read in this order:
 
-const camera = new THREE.PerspectiveCamera( 70, width / height, 0.01, 10 );
-camera.position.z = 1;
+1. This README for the thesis and current measured state.
+2. [Lessons learned](docs/zig-wasm/lessons.md) for the architectural takeaways so far.
+3. [Benchmarking guide](docs/zig-wasm/benchmarking.md) for the reproduction workflow.
+4. [Roadmap](docs/zig-wasm/roadmap.md) for the next named workloads.
+5. [Maintenance guide](docs/zig-wasm/maintenance.md) for commit and PR discipline.
 
-const scene = new THREE.Scene();
-
-const geometry = new THREE.BoxGeometry( 0.2, 0.2, 0.2 );
-const material = new THREE.MeshNormalMaterial();
-
-const mesh = new THREE.Mesh( geometry, material );
-scene.add( mesh );
-
-const renderer = new THREE.WebGLRenderer( { antialias: true } );
-renderer.setSize( width, height );
-renderer.setAnimationLoop( animate );
-document.body.appendChild( renderer.domElement );
-
-// animation
-
-function animate( time ) {
-
-	mesh.rotation.x = time / 2000;
-	mesh.rotation.y = time / 1000;
-
-	renderer.render( scene, camera );
-
-}
-```
-
-If everything goes well, you should see [this](https://jsfiddle.net/w43x5Lgh/).
-
-### Cloning this repository
-
-Cloning the repo with all its history results in a ~2 GB download. If you don't need the whole history you can use the `depth` parameter to significantly reduce download size.
+## Quickstart
 
 ```sh
-git clone --depth=1 https://github.com/mrdoob/three.js.git
+PUPPETEER_SKIP_DOWNLOAD=1 npm ci
+npm run build-zig-core
+npm run test-unit -- --filter Zig
+npm run benchmark-zig -- --json .artifacts/zig-benchmark-latest.json
 ```
 
-### Change log
+Core commands:
 
-[Releases](https://github.com/mrdoob/three.js/releases)
+- `npm run build-zig-core`: compile the Zig/WASM core
+- `npm run test-unit -- --filter Zig`: run Zig-focused parity tests
+- `npm run benchmark-zig`: run the benchmark suite with console output
+- `npm run benchmark-zig -- --json .artifacts/zig-benchmark-latest.json`: emit a machine-readable report
+- `node utils/benchmark/zig-runtime.mjs --baseline path/to/report.json --max-regression-pct 5`: compare against a saved baseline
 
+## What exists today
 
-[npm]: https://img.shields.io/npm/v/three
-[npm-url]: https://www.npmjs.com/package/three
-[build-size]: https://badgen.net/bundlephobia/minzip/three
-[build-size-url]: https://bundlephobia.com/result?p=three
-[npm-downloads]: https://img.shields.io/npm/dw/three
-[npmtrends-url]: https://www.npmtrends.com/three
-[jsdelivr-downloads]: https://data.jsdelivr.com/v1/package/npm/three/badge?style=rounded
-[jsdelivr-url]: https://www.jsdelivr.com/package/npm/three
-[discord]: https://img.shields.io/discord/685241246557667386
-[discord-url]: https://discord.gg/56GBJwAnUS
+- An opt-in Zig/WASM runtime for selected math paths
+- Runtime telemetry for call counts, timings, and units processed
+- A batched compose kernel that is materially faster than the JS reference path
+- A topologically ordered world-matrix propagation kernel that is faster than the JS batch baseline
+- Benchmark JSON output suitable for regression tracking and public artifacts
+
+Public runtime controls exported from `THREE`:
+
+- `initThreeZigRuntime`
+- `enableThreeZigRuntime`
+- `disableThreeZigRuntime`
+- `composeMatricesBatchWithZig`
+- `propagateWorldMatricesBatchWithZig`
+- `setThreeZigTelemetryEnabled`
+- `resetThreeZigTelemetry`
+- `getThreeZigTelemetrySnapshot`
+
+## Project rules
+
+- No new Zig path lands without a parity test
+- No optimization claim lands without a benchmark
+- Regressions stay visible in the README and docs
+- Batch-oriented kernels take priority over per-call method replacement
+- Every meaningful commit should teach something: what changed, how to reproduce it, and what the result means
+
+## Documentation
+
+- [Lessons learned](docs/zig-wasm/lessons.md)
+- [Benchmarking guide](docs/zig-wasm/benchmarking.md)
+- [Roadmap](docs/zig-wasm/roadmap.md)
+- [Maintenance guide](docs/zig-wasm/maintenance.md)
+- [Contributing guidelines](.github/CONTRIBUTING.md)
+
+## Relationship to upstream
+
+This is still a `three.js`-derived codebase. The value of this fork is not “replacement” status. The value is a growing body of benchmarked evidence about what Zig/WASM is good at inside a browser-facing graphics library, and what it is bad at.

@@ -13,8 +13,24 @@ body:
     id: solution
     attributes:
       label: Solution
-      description: Describe the solution you'd like.
-      placeholder: A clear and concise description of what you want to happen.
+      description: Describe the solution you'd like, including the workload it is meant to improve.
+      placeholder: A clear and concise description of what you want to happen and where it should help.
+    validations:
+      required: true
+  - type: textarea
+    id: benchmark
+    attributes:
+      label: Benchmark target
+      description: How would you prove this feature is valuable?
+      placeholder: Name the benchmark, workload, or user path that should improve.
+    validations:
+      required: true
+  - type: textarea
+    id: learning
+    attributes:
+      label: Learning value
+      description: What should a future reader learn if this feature succeeds or fails?
+      placeholder: Describe the architectural or performance question this feature would answer.
     validations:
       required: true
   - type: textarea
