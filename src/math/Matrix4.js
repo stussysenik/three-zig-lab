@@ -1,5 +1,6 @@
 import { WebGLCoordinateSystem, WebGPUCoordinateSystem } from '../constants.js';
 import { Vector3 } from './Vector3.js';
+import { getActiveThreeZigRuntime } from '../zig/ThreeZigRuntime.js';
 
 /**
  * Represents a 4x4 matrix.
@@ -560,6 +561,14 @@ class Matrix4 {
 		const ae = a.elements;
 		const be = b.elements;
 		const te = this.elements;
+		const zigRuntime = getActiveThreeZigRuntime();
+
+		if ( zigRuntime !== null ) {
+
+			zigRuntime.multiplyMatrices( ae, be, te );
+			return this;
+
+		}
 
 		const a11 = ae[ 0 ], a12 = ae[ 4 ], a13 = ae[ 8 ], a14 = ae[ 12 ];
 		const a21 = ae[ 1 ], a22 = ae[ 5 ], a23 = ae[ 9 ], a24 = ae[ 13 ];
@@ -1000,6 +1009,14 @@ class Matrix4 {
 	compose( position, quaternion, scale ) {
 
 		const te = this.elements;
+		const zigRuntime = getActiveThreeZigRuntime();
+
+		if ( zigRuntime !== null ) {
+
+			zigRuntime.composeMatrix( position, quaternion, scale, te );
+			return this;
+
+		}
 
 		const x = quaternion._x, y = quaternion._y, z = quaternion._z, w = quaternion._w;
 		const x2 = x + x,	y2 = y + y, z2 = z + z;

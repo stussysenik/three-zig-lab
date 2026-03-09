@@ -1,5 +1,6 @@
 import { clamp } from './MathUtils.js';
 import { warn } from '../utils.js';
+import { getActiveThreeZigRuntime } from '../zig/ThreeZigRuntime.js';
 
 /**
  * Class for representing a Quaternion. Quaternions are used in three.js to represent rotations.
@@ -301,6 +302,14 @@ class Quaternion {
 	setFromEuler( euler, update = true ) {
 
 		const x = euler._x, y = euler._y, z = euler._z, order = euler._order;
+		const zigRuntime = getActiveThreeZigRuntime();
+
+		if ( zigRuntime !== null && zigRuntime.setQuaternionFromEuler( euler, this ) === true ) {
+
+			if ( update === true ) this._onChangeCallback();
+			return this;
+
+		}
 
 		// http://www.mathworks.com/matlabcentral/fileexchange/
 		// 	20696-function-to-convert-between-dcm-euler-angles-quaternions-and-euler-vectors/

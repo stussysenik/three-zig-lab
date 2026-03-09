@@ -1,5 +1,6 @@
 import { clamp } from './MathUtils.js';
 import { Quaternion } from './Quaternion.js';
+import { getActiveThreeZigRuntime } from '../zig/ThreeZigRuntime.js';
 
 /**
  * Class representing a 3D vector. A 3D vector is an ordered triplet of numbers
@@ -447,6 +448,14 @@ class Vector3 {
 
 		const x = this.x, y = this.y, z = this.z;
 		const e = m.elements;
+		const zigRuntime = getActiveThreeZigRuntime();
+
+		if ( zigRuntime !== null ) {
+
+			zigRuntime.applyMatrix4( x, y, z, e, this );
+			return this;
+
+		}
 
 		const w = 1 / ( e[ 3 ] * x + e[ 7 ] * y + e[ 11 ] * z + e[ 15 ] );
 

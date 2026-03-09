@@ -1,0 +1,50 @@
+name: Performance regression
+description: Report a workload where a Zig path or benchmark got slower.
+body:
+  - type: input
+    id: workload
+    attributes:
+      label: Workload
+      description: Name the benchmark, scene workload, or kernel.
+      placeholder: composeMatricesBatchWithZig on 8192 transforms
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+      description: What performance result did you expect?
+      placeholder: Zig should remain faster than JS by at least 20%.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual result
+      description: Include JS median, Zig median, and delta if you have them.
+      placeholder: JS median 28ms, Zig median 35ms, regression +25%.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include OS, CPU, Node version, browser if relevant, and branch or commit.
+      placeholder: macOS arm64, Node v22.22.0, commit abc123
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction command
+      description: Share the exact command used to produce the regression.
+      placeholder: npm run benchmark-zig -- --json .artifacts/zig-benchmark-latest.json
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Benchmark report or telemetry
+      description: Paste JSON snippets, upload artifact links, or summarize telemetry.
+    validations:
+      required: false

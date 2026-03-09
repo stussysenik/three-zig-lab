@@ -212,6 +212,9 @@ import './src/math/interpolants/DiscreteInterpolant.tests.js';
 import './src/math/interpolants/LinearInterpolant.tests.js';
 import './src/math/interpolants/QuaternionLinearInterpolant.tests.js';
 
+//src/zig
+import './src/zig/ThreeZigRuntime.tests.js';
+
 
 //src/objects
 import './src/objects/Bone.tests.js';

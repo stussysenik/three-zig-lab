@@ -1,4 +1,5 @@
 .claude/
+.artifacts/
 .DS_Store
 .idea/
 .project

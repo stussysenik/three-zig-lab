@@ -1,0 +1,51 @@
+name: Zig Benchmark
+
+on:
+  pull_request:
+    paths:
+      - 'package.json'
+      - 'src/Three.Core.js'
+      - 'src/math/**'
+      - 'src/zig/**'
+      - 'test/unit/src/zig/**'
+      - 'utils/benchmark/**'
+      - 'utils/build/zig-core.mjs'
+      - '.github/workflows/zig-benchmark.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    name: Zig benchmark artifact
+    runs-on: ubuntu-latest
+    steps:
+      - name: Git checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+
+      - name: Install Node
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6
+        with:
+          node-version: 24
+          cache: 'npm'
+
+      - name: Install Zig 0.15.2
+        run: |
+          curl -L https://ziglang.org/download/0.15.2/zig-linux-x86_64-0.15.2.tar.xz -o zig.tar.xz
+          tar -xf zig.tar.xz
+          echo "$PWD/zig-linux-x86_64-0.15.2" >> "$GITHUB_PATH"
+
+      - name: Install dependencies
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: 1
+        run: npm ci
+
+      - name: Run benchmark
+        run: npm run benchmark-zig -- --json .artifacts/zig-benchmark-ci.json
+
+      - name: Upload benchmark report
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+        with:
+          name: zig-benchmark-report
+          path: .artifacts/zig-benchmark-ci.json
