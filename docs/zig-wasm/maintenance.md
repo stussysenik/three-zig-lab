@@ -4,6 +4,8 @@
 
 This repository is run as a public engineering lab. The quality bar is closer to a benchmarked systems project than to a casual experiment dump.
 
+`CODEX.md` is the internal operating guide. Keep it aligned with the real benchmark workflow and repo standards.
+
 ## Commit format
 
 Use Conventional Commits with these scopes:

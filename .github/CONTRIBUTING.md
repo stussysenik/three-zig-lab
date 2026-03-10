@@ -24,6 +24,7 @@ PUPPETEER_SKIP_DOWNLOAD=1 npm ci
 npm run build-zig-core
 npm run test-unit -- --filter Zig
 npm run benchmark-zig-report
+npm run benchmark-zig-renderer-prep
 npm run build-module
 ```
 
@@ -36,6 +37,7 @@ Use `npm run test` and the full e2e suite when your changes touch broader behavi
 - Add or update parity coverage for every Zig kernel.
 - Keep local generated reports in `.artifacts/`; do not commit them by default.
 - Keep README and docs aligned with the real measured state of the project.
+- Keep `CODEX.md` aligned with the actual benchmark and commit workflow.
 
 ## Commit format
 
