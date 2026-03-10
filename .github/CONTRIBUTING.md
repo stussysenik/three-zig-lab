@@ -13,8 +13,8 @@ Install:
 Then:
 
 ```sh
-git clone https://github.com/stussysenik/three.js.git
-cd three.js
+git clone https://github.com/stussysenik/three-zig-lab.git
+cd three-zig-lab
 PUPPETEER_SKIP_DOWNLOAD=1 npm ci
 ```
 
