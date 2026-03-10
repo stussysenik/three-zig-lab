@@ -30,3 +30,7 @@ A clean negative result is still a result. This repo should keep documenting whe
 ## 6. Baseline choice changes the story, so publish more than one
 
 The new frustum-culling work is a good example. Zig can be dramatically faster than an object-oriented `three.js`-style culling path, and still only moderately faster than a typed-array JS baseline. Both numbers matter. This repo should keep publishing the scene-style comparison and the low-level JS comparison side by side.
+
+## 7. Renderer prep likes precomputed keys and batch sorting
+
+The renderer-prep kernel only became a strong result once the Zig side stopped doing comparator-heavy generic sorting and switched to radix-style passes over precomputed ordering keys. That is a useful research result on its own: data layout and sort strategy mattered more than “using WASM” in the abstract.

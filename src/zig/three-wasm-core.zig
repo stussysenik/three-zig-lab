@@ -8,7 +8,11 @@ const YZX: u32 = 4;
 const XZY: u32 = 5;
 const MAX_BATCH: usize = 16384;
 const MAX_CULL_BATCH: usize = 262144;
+const MAX_RENDER_PREP_BATCH: usize = 262144;
 const SIMD_LANES: usize = 4;
+const RENDER_PREP_BUCKET_OPAQUE: u8 = 0;
+const RENDER_PREP_BUCKET_TRANSMISSIVE: u8 = 1;
+const RENDER_PREP_BUCKET_TRANSPARENT: u8 = 2;
 
 var matrix_a: [16]f64 = [_]f64{0} ** 16;
 var matrix_b: [16]f64 = [_]f64{0} ** 16;
@@ -28,6 +32,23 @@ var cull_centers_y: [MAX_CULL_BATCH]f32 = [_]f32{0} ** MAX_CULL_BATCH;
 var cull_centers_z: [MAX_CULL_BATCH]f32 = [_]f32{0} ** MAX_CULL_BATCH;
 var cull_radii: [MAX_CULL_BATCH]f32 = [_]f32{0} ** MAX_CULL_BATCH;
 var cull_visible_indices: [MAX_CULL_BATCH]u32 = [_]u32{0} ** MAX_CULL_BATCH;
+var render_prep_include_flags: [MAX_RENDER_PREP_BATCH]u8 = [_]u8{0} ** MAX_RENDER_PREP_BATCH;
+var render_prep_bucket_codes: [MAX_RENDER_PREP_BATCH]u8 = [_]u8{0} ** MAX_RENDER_PREP_BATCH;
+var render_prep_group_orders: [MAX_RENDER_PREP_BATCH]i32 = [_]i32{0} ** MAX_RENDER_PREP_BATCH;
+var render_prep_render_orders: [MAX_RENDER_PREP_BATCH]i32 = [_]i32{0} ** MAX_RENDER_PREP_BATCH;
+var render_prep_material_ids: [MAX_RENDER_PREP_BATCH]u32 = [_]u32{0} ** MAX_RENDER_PREP_BATCH;
+var render_prep_material_variants: [MAX_RENDER_PREP_BATCH]u8 = [_]u8{0} ** MAX_RENDER_PREP_BATCH;
+var render_prep_depths: [MAX_RENDER_PREP_BATCH]f32 = [_]f32{0} ** MAX_RENDER_PREP_BATCH;
+var render_prep_object_ids: [MAX_RENDER_PREP_BATCH]u32 = [_]u32{0} ** MAX_RENDER_PREP_BATCH;
+var render_prep_group_order_keys: [MAX_RENDER_PREP_BATCH]u32 = [_]u32{0} ** MAX_RENDER_PREP_BATCH;
+var render_prep_render_order_keys: [MAX_RENDER_PREP_BATCH]u32 = [_]u32{0} ** MAX_RENDER_PREP_BATCH;
+var render_prep_depth_asc_keys: [MAX_RENDER_PREP_BATCH]u32 = [_]u32{0} ** MAX_RENDER_PREP_BATCH;
+var render_prep_depth_desc_keys: [MAX_RENDER_PREP_BATCH]u32 = [_]u32{0} ** MAX_RENDER_PREP_BATCH;
+var render_prep_sort_scratch: [MAX_RENDER_PREP_BATCH]u32 = [_]u32{0} ** MAX_RENDER_PREP_BATCH;
+var render_prep_opaque_indices: [MAX_RENDER_PREP_BATCH]u32 = [_]u32{0} ** MAX_RENDER_PREP_BATCH;
+var render_prep_transmissive_indices: [MAX_RENDER_PREP_BATCH]u32 = [_]u32{0} ** MAX_RENDER_PREP_BATCH;
+var render_prep_transparent_indices: [MAX_RENDER_PREP_BATCH]u32 = [_]u32{0} ** MAX_RENDER_PREP_BATCH;
+var render_prep_counts: [3]u32 = [_]u32{0} ** 3;
 
 pub export fn get_matrix_a_ptr() usize {
 	return @intFromPtr( &matrix_a[ 0 ] );
@@ -109,6 +130,58 @@ pub export fn get_cull_visible_indices_ptr() usize {
 	return @intFromPtr( &cull_visible_indices[ 0 ] );
 }
 
+pub export fn get_render_prep_capacity() usize {
+	return MAX_RENDER_PREP_BATCH;
+}
+
+pub export fn get_render_prep_include_flags_ptr() usize {
+	return @intFromPtr( &render_prep_include_flags[ 0 ] );
+}
+
+pub export fn get_render_prep_bucket_codes_ptr() usize {
+	return @intFromPtr( &render_prep_bucket_codes[ 0 ] );
+}
+
+pub export fn get_render_prep_group_orders_ptr() usize {
+	return @intFromPtr( &render_prep_group_orders[ 0 ] );
+}
+
+pub export fn get_render_prep_render_orders_ptr() usize {
+	return @intFromPtr( &render_prep_render_orders[ 0 ] );
+}
+
+pub export fn get_render_prep_material_ids_ptr() usize {
+	return @intFromPtr( &render_prep_material_ids[ 0 ] );
+}
+
+pub export fn get_render_prep_material_variants_ptr() usize {
+	return @intFromPtr( &render_prep_material_variants[ 0 ] );
+}
+
+pub export fn get_render_prep_depths_ptr() usize {
+	return @intFromPtr( &render_prep_depths[ 0 ] );
+}
+
+pub export fn get_render_prep_object_ids_ptr() usize {
+	return @intFromPtr( &render_prep_object_ids[ 0 ] );
+}
+
+pub export fn get_render_prep_opaque_indices_ptr() usize {
+	return @intFromPtr( &render_prep_opaque_indices[ 0 ] );
+}
+
+pub export fn get_render_prep_transmissive_indices_ptr() usize {
+	return @intFromPtr( &render_prep_transmissive_indices[ 0 ] );
+}
+
+pub export fn get_render_prep_transparent_indices_ptr() usize {
+	return @intFromPtr( &render_prep_transparent_indices[ 0 ] );
+}
+
+pub export fn get_render_prep_counts_ptr() usize {
+	return @intFromPtr( &render_prep_counts[ 0 ] );
+}
+
 fn copy_matrix( target: []f64, source: []const f64 ) void {
 	var i: usize = 0;
 
@@ -180,6 +253,114 @@ fn load_vec4( source: []const f32, start: usize ) @Vector( SIMD_LANES, f32 ) {
 		source[ start + 2 ],
 		source[ start + 3 ],
 	};
+}
+
+fn sortable_i32(value: i32) u32 {
+	const bits: u32 = @bitCast( value );
+	return bits ^ 0x80000000;
+}
+
+fn sortable_f32_ascending(value: f32) u32 {
+	const bits: u32 = @bitCast( value );
+
+	if ( ( bits & 0x80000000 ) != 0 ) {
+		return ~bits;
+	}
+
+	return bits ^ 0x80000000;
+}
+
+fn sortable_f32_descending(value: f32) u32 {
+	return ~sortable_f32_ascending( value );
+}
+
+fn radix_sort_indices_by_u32(indices: []u32, scratch: []u32, keys: []const u32) void {
+	var counts: [256]usize = [_]usize{0} ** 256;
+	const shifts = [_]u5{ 0, 8, 16, 24 };
+
+	for ( shifts ) | shift | {
+		var count_index: usize = 0;
+
+		while ( count_index < 256 ) : ( count_index += 1 ) {
+			counts[ count_index ] = 0;
+		}
+
+		for ( indices ) | index_value | {
+			const key_index: usize = @intCast( index_value );
+			const bucket: usize = @intCast( ( keys[ key_index ] >> shift ) & 0xff );
+			counts[ bucket ] += 1;
+		}
+
+		var total: usize = 0;
+
+		for ( &counts ) | *bucket_count | {
+			const start = total;
+			total += bucket_count.*;
+			bucket_count.* = start;
+		}
+
+		for ( indices ) | index_value | {
+			const key_index: usize = @intCast( index_value );
+			const bucket: usize = @intCast( ( keys[ key_index ] >> shift ) & 0xff );
+			const output_index = counts[ bucket ];
+			scratch[ output_index ] = index_value;
+			counts[ bucket ] += 1;
+		}
+
+		@memcpy( indices, scratch[ 0..indices.len ] );
+	}
+}
+
+fn radix_sort_indices_by_u8(indices: []u32, scratch: []u32, keys: []const u8) void {
+	var counts: [256]usize = [_]usize{0} ** 256;
+	var count_index: usize = 0;
+
+	while ( count_index < 256 ) : ( count_index += 1 ) {
+		counts[ count_index ] = 0;
+	}
+
+	for ( indices ) | index_value | {
+		const key_index: usize = @intCast( index_value );
+		counts[ keys[ key_index ] ] += 1;
+	}
+
+	var total: usize = 0;
+
+	for ( &counts ) | *bucket_count | {
+		const start = total;
+		total += bucket_count.*;
+		bucket_count.* = start;
+	}
+
+	for ( indices ) | index_value | {
+		const key_index: usize = @intCast( index_value );
+		const bucket = keys[ key_index ];
+		const output_index = counts[ bucket ];
+		scratch[ output_index ] = index_value;
+		counts[ bucket ] += 1;
+	}
+
+	@memcpy( indices, scratch[ 0..indices.len ] );
+}
+
+fn sort_opaque_indices(indices: []u32) void {
+	const scratch = render_prep_sort_scratch[ 0..indices.len ];
+
+	radix_sort_indices_by_u32( indices, scratch, render_prep_object_ids[ 0.. ] );
+	radix_sort_indices_by_u32( indices, scratch, render_prep_depth_asc_keys[ 0.. ] );
+	radix_sort_indices_by_u8( indices, scratch, render_prep_material_variants[ 0.. ] );
+	radix_sort_indices_by_u32( indices, scratch, render_prep_material_ids[ 0.. ] );
+	radix_sort_indices_by_u32( indices, scratch, render_prep_render_order_keys[ 0.. ] );
+	radix_sort_indices_by_u32( indices, scratch, render_prep_group_order_keys[ 0.. ] );
+}
+
+fn sort_transparent_indices(indices: []u32) void {
+	const scratch = render_prep_sort_scratch[ 0..indices.len ];
+
+	radix_sort_indices_by_u32( indices, scratch, render_prep_object_ids[ 0.. ] );
+	radix_sort_indices_by_u32( indices, scratch, render_prep_depth_desc_keys[ 0.. ] );
+	radix_sort_indices_by_u32( indices, scratch, render_prep_render_order_keys[ 0.. ] );
+	radix_sort_indices_by_u32( indices, scratch, render_prep_group_order_keys[ 0.. ] );
 }
 
 fn cull_spheres_frustum_batch_scalar( start_index: usize, count: usize, visible_count: *u32 ) void {
@@ -465,4 +646,48 @@ pub export fn cull_spheres_frustum_batch( count: usize ) u32 {
 	var visible_count: u32 = 0;
 	cull_spheres_frustum_batch_scalar( 0, count, &visible_count );
 	return visible_count;
+}
+
+pub export fn prepare_render_list_batch( count: usize ) bool {
+	if ( count > MAX_RENDER_PREP_BATCH ) return false;
+
+	var opaque_count: usize = 0;
+	var transmissive_count: usize = 0;
+	var transparent_count: usize = 0;
+	var i: usize = 0;
+
+	while ( i < count ) : ( i += 1 ) {
+		if ( render_prep_include_flags[ i ] == 0 ) continue;
+
+		render_prep_group_order_keys[ i ] = sortable_i32( render_prep_group_orders[ i ] );
+		render_prep_render_order_keys[ i ] = sortable_i32( render_prep_render_orders[ i ] );
+		render_prep_depth_asc_keys[ i ] = sortable_f32_ascending( render_prep_depths[ i ] );
+		render_prep_depth_desc_keys[ i ] = sortable_f32_descending( render_prep_depths[ i ] );
+
+		switch ( render_prep_bucket_codes[ i ] ) {
+			RENDER_PREP_BUCKET_OPAQUE => {
+				render_prep_opaque_indices[ opaque_count ] = @intCast( i );
+				opaque_count += 1;
+			},
+			RENDER_PREP_BUCKET_TRANSMISSIVE => {
+				render_prep_transmissive_indices[ transmissive_count ] = @intCast( i );
+				transmissive_count += 1;
+			},
+			RENDER_PREP_BUCKET_TRANSPARENT => {
+				render_prep_transparent_indices[ transparent_count ] = @intCast( i );
+				transparent_count += 1;
+			},
+			else => return false,
+		}
+	}
+
+	sort_opaque_indices( render_prep_opaque_indices[ 0..opaque_count ] );
+	sort_transparent_indices( render_prep_transmissive_indices[ 0..transmissive_count ] );
+	sort_transparent_indices( render_prep_transparent_indices[ 0..transparent_count ] );
+
+	render_prep_counts[ 0 ] = @intCast( opaque_count );
+	render_prep_counts[ 1 ] = @intCast( transmissive_count );
+	render_prep_counts[ 2 ] = @intCast( transparent_count );
+
+	return true;
 }

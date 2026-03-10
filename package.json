@@ -52,6 +52,7 @@
     "build-zig-core": "node utils/build/zig-core.mjs",
     "benchmark-zig": "npm run build-zig-core && node utils/benchmark/zig-runtime.mjs",
     "benchmark-zig-culling": "npm run build-zig-core && node utils/benchmark/zig-runtime.mjs --scenario culling",
+    "benchmark-zig-renderer-prep": "npm run build-zig-core && node utils/benchmark/zig-runtime.mjs --scenario renderer-prep",
     "benchmark-zig-report": "npm run build-zig-core && node utils/benchmark/zig-runtime.mjs --json .artifacts/zig-benchmark-latest.json --markdown .artifacts/zig-benchmark-latest.md",
     "benchmark-zig-profile": "npm run build-zig-core && node --cpu-prof --cpu-prof-dir=.artifacts/profiles utils/benchmark/zig-runtime.mjs --scenario mostly-culled-131072",
     "dev": "node utils/build/dev.js && node utils/server.js -p 8080",

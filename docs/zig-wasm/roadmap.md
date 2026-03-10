@@ -6,9 +6,9 @@ Zig belongs where the work is dense, predictable, and batchable. JS remains the 
 
 ## Priority order
 
-1. Renderer-prep kernels such as draw packet construction
+1. Batched packing from object-oriented scene data into SoA inputs
 2. Visibility filtering beyond sphere culling
-3. Batched packing from object-oriented scene data into SoA inputs
+3. Renderer-prep kernels beyond partitioning and sort-key preparation
 4. Geometry or skinning batches if benchmarks justify them
 5. Avoid expanding per-call math hooks unless a benchmark says otherwise
 
@@ -36,7 +36,8 @@ Default standard for calling something a success:
 - `M1`: complete, batch compose and telemetry discipline proven
 - `M2`: complete, matrix-world propagation benchmark shows a local Zig win
 - `M3`: complete, experimental `ZigLab` culling wins on scene-style and typed-array workloads
-- `M4`: prove renderer-prep win with stable JSON regression reports
+- `M4`: complete, renderer-prep batch sorting wins against object-style, typed-array, and end-to-end JS baselines
+- `M5`: reduce scene extraction cost so more of the renderer-prep win survives direct upstream integration
 
 ## What would make this commercially interesting later
 

@@ -43,7 +43,8 @@ function createTelemetryState() {
 			setQuaternionFromEuler: createOperationTelemetry(),
 			composeMatricesBatch: createOperationTelemetry(),
 			propagateWorldMatricesBatch: createOperationTelemetry(),
-			cullBoundingSpheresFrustumBatch: createOperationTelemetry()
+			cullBoundingSpheresFrustumBatch: createOperationTelemetry(),
+			prepareRenderListBatch: createOperationTelemetry()
 		}
 	};
 
@@ -251,6 +252,12 @@ function createBindings( instance ) {
 
 	}
 
+	function getUint8View( ptr, length ) {
+
+		return new Uint8Array( exports.memory.buffer, ptr, length );
+
+	}
+
 	function getUint32View( ptr, length ) {
 
 		return new Uint32Array( exports.memory.buffer, ptr, length );
@@ -275,6 +282,18 @@ function createBindings( instance ) {
 	let cullCentersZ = getFloat32View( exports.get_cull_centers_z_ptr(), exports.get_cull_capacity() );
 	let cullRadii = getFloat32View( exports.get_cull_radii_ptr(), exports.get_cull_capacity() );
 	let cullVisibleIndices = getUint32View( exports.get_cull_visible_indices_ptr(), exports.get_cull_capacity() );
+	let renderPrepIncludeFlags = getUint8View( exports.get_render_prep_include_flags_ptr(), exports.get_render_prep_capacity() );
+	let renderPrepBucketCodes = getUint8View( exports.get_render_prep_bucket_codes_ptr(), exports.get_render_prep_capacity() );
+	let renderPrepGroupOrders = getInt32View( exports.get_render_prep_group_orders_ptr(), exports.get_render_prep_capacity() );
+	let renderPrepRenderOrders = getInt32View( exports.get_render_prep_render_orders_ptr(), exports.get_render_prep_capacity() );
+	let renderPrepMaterialIds = getUint32View( exports.get_render_prep_material_ids_ptr(), exports.get_render_prep_capacity() );
+	let renderPrepMaterialVariants = getUint8View( exports.get_render_prep_material_variants_ptr(), exports.get_render_prep_capacity() );
+	let renderPrepDepths = getFloat32View( exports.get_render_prep_depths_ptr(), exports.get_render_prep_capacity() );
+	let renderPrepObjectIds = getUint32View( exports.get_render_prep_object_ids_ptr(), exports.get_render_prep_capacity() );
+	let renderPrepOpaqueIndices = getUint32View( exports.get_render_prep_opaque_indices_ptr(), exports.get_render_prep_capacity() );
+	let renderPrepTransmissiveIndices = getUint32View( exports.get_render_prep_transmissive_indices_ptr(), exports.get_render_prep_capacity() );
+	let renderPrepTransparentIndices = getUint32View( exports.get_render_prep_transparent_indices_ptr(), exports.get_render_prep_capacity() );
+	let renderPrepCounts = getUint32View( exports.get_render_prep_counts_ptr(), 3 );
 
 	function refreshViews() {
 
@@ -298,6 +317,18 @@ function createBindings( instance ) {
 		cullCentersZ = getFloat32View( exports.get_cull_centers_z_ptr(), exports.get_cull_capacity() );
 		cullRadii = getFloat32View( exports.get_cull_radii_ptr(), exports.get_cull_capacity() );
 		cullVisibleIndices = getUint32View( exports.get_cull_visible_indices_ptr(), exports.get_cull_capacity() );
+		renderPrepIncludeFlags = getUint8View( exports.get_render_prep_include_flags_ptr(), exports.get_render_prep_capacity() );
+		renderPrepBucketCodes = getUint8View( exports.get_render_prep_bucket_codes_ptr(), exports.get_render_prep_capacity() );
+		renderPrepGroupOrders = getInt32View( exports.get_render_prep_group_orders_ptr(), exports.get_render_prep_capacity() );
+		renderPrepRenderOrders = getInt32View( exports.get_render_prep_render_orders_ptr(), exports.get_render_prep_capacity() );
+		renderPrepMaterialIds = getUint32View( exports.get_render_prep_material_ids_ptr(), exports.get_render_prep_capacity() );
+		renderPrepMaterialVariants = getUint8View( exports.get_render_prep_material_variants_ptr(), exports.get_render_prep_capacity() );
+		renderPrepDepths = getFloat32View( exports.get_render_prep_depths_ptr(), exports.get_render_prep_capacity() );
+		renderPrepObjectIds = getUint32View( exports.get_render_prep_object_ids_ptr(), exports.get_render_prep_capacity() );
+		renderPrepOpaqueIndices = getUint32View( exports.get_render_prep_opaque_indices_ptr(), exports.get_render_prep_capacity() );
+		renderPrepTransmissiveIndices = getUint32View( exports.get_render_prep_transmissive_indices_ptr(), exports.get_render_prep_capacity() );
+		renderPrepTransparentIndices = getUint32View( exports.get_render_prep_transparent_indices_ptr(), exports.get_render_prep_capacity() );
+		renderPrepCounts = getUint32View( exports.get_render_prep_counts_ptr(), 3 );
 
 	}
 
@@ -482,6 +513,76 @@ function createBindings( instance ) {
 
 			return visibleCount;
 
+		},
+
+		prepareRenderListBatch( input, output, count ) {
+
+			const startedAt = nowMs();
+			refreshViews();
+
+			if ( count > exports.get_render_prep_capacity() ) {
+
+				throw new Error( `ThreeZigRuntime: render prep batch size ${ count } exceeds capacity ${ exports.get_render_prep_capacity() }.` );
+
+			}
+
+			if (
+				input.includeFlags.length < count ||
+				input.bucketCodes.length < count ||
+				input.groupOrders.length < count ||
+				input.renderOrders.length < count ||
+				input.materialIds.length < count ||
+				input.materialVariants.length < count ||
+				input.depths.length < count ||
+				input.objectIds.length < count
+			) {
+
+				throw new Error( 'ThreeZigRuntime: render prep inputs are smaller than count.' );
+
+			}
+
+			if (
+				output.opaqueIndices.length < count ||
+				output.transmissiveIndices.length < count ||
+				output.transparentIndices.length < count
+			) {
+
+				throw new Error( 'ThreeZigRuntime: render prep outputs are smaller than count.' );
+
+			}
+
+			renderPrepIncludeFlags.set( input.includeFlags.subarray( 0, count ) );
+			renderPrepBucketCodes.set( input.bucketCodes.subarray( 0, count ) );
+			renderPrepGroupOrders.set( input.groupOrders.subarray( 0, count ) );
+			renderPrepRenderOrders.set( input.renderOrders.subarray( 0, count ) );
+			renderPrepMaterialIds.set( input.materialIds.subarray( 0, count ) );
+			renderPrepMaterialVariants.set( input.materialVariants.subarray( 0, count ) );
+			renderPrepDepths.set( input.depths.subarray( 0, count ) );
+			renderPrepObjectIds.set( input.objectIds.subarray( 0, count ) );
+
+			const ok = exports.prepare_render_list_batch( count );
+
+			if ( ok !== true && ok !== 1 ) {
+
+				throw new Error( 'ThreeZigRuntime: prepare_render_list_batch failed because the input data was invalid.' );
+
+			}
+
+			const opaqueCount = renderPrepCounts[ 0 ];
+			const transmissiveCount = renderPrepCounts[ 1 ];
+			const transparentCount = renderPrepCounts[ 2 ];
+
+			output.opaqueIndices.set( renderPrepOpaqueIndices.subarray( 0, opaqueCount ), 0 );
+			output.transmissiveIndices.set( renderPrepTransmissiveIndices.subarray( 0, transmissiveCount ), 0 );
+			output.transparentIndices.set( renderPrepTransparentIndices.subarray( 0, transparentCount ), 0 );
+			recordTelemetry( 'prepareRenderListBatch', startedAt, count, opaqueCount + transmissiveCount + transparentCount );
+
+			return {
+				opaqueCount,
+				transmissiveCount,
+				transparentCount
+			};
+
 		}
 	} );
 
@@ -611,6 +712,18 @@ export function cullBoundingSpheresFrustumBatchWithZig( planes, centersX, center
 	}
 
 	return runtimeBindings.cullBoundingSpheresFrustumBatch( planes, centersX, centersY, centersZ, radii, visibleIndices, count );
+
+}
+
+export function prepareRenderListBatchWithZig( input, output, count ) {
+
+	if ( runtimeBindings === null ) {
+
+		throw new Error( 'ThreeZigRuntime: initialize the runtime before using batched Zig helpers.' );
+
+	}
+
+	return runtimeBindings.prepareRenderListBatch( input, output, count );
 
 }
 

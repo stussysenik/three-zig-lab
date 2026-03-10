@@ -18,6 +18,11 @@ const cullingScenarios = [
 	{ name: 'mostly-culled-131072', count: 131072, rounds: 8 },
 	{ name: 'plane-boundary-8192', count: 8192, rounds: 40 }
 ];
+const renderPrepScenarios = [
+	{ name: 'opaque-heavy-32768', count: 32768, rounds: 16 },
+	{ name: 'mixed-buckets-32768', count: 32768, rounds: 14 },
+	{ name: 'skip-heavy-131072', count: 131072, rounds: 6 }
+];
 
 function median( values ) {
 
@@ -656,9 +661,377 @@ function checksumIndices( values, count, stride = 31 ) {
 
 }
 
-function selectScenarios( scenarioName ) {
+function painterSortStable( a, b ) {
 
-	if ( scenarioName === 'all' || scenarioName === 'culling' || scenarioName === 'foundation' ) {
+	if ( a.groupOrder !== b.groupOrder ) {
+
+		return a.groupOrder - b.groupOrder;
+
+	} else if ( a.renderOrder !== b.renderOrder ) {
+
+		return a.renderOrder - b.renderOrder;
+
+	} else if ( a.material.id !== b.material.id ) {
+
+		return a.material.id - b.material.id;
+
+	} else if ( a.materialVariant !== b.materialVariant ) {
+
+		return a.materialVariant - b.materialVariant;
+
+	} else if ( a.z !== b.z ) {
+
+		return a.z - b.z;
+
+	}
+
+	return a.id - b.id;
+
+}
+
+function reversePainterSortStable( a, b ) {
+
+	if ( a.groupOrder !== b.groupOrder ) {
+
+		return a.groupOrder - b.groupOrder;
+
+	} else if ( a.renderOrder !== b.renderOrder ) {
+
+		return a.renderOrder - b.renderOrder;
+
+	} else if ( a.z !== b.z ) {
+
+		return b.z - a.z;
+
+	}
+
+	return a.id - b.id;
+
+}
+
+function compareOpaqueIndices( input, leftIndex, rightIndex ) {
+
+	if ( input.groupOrders[ leftIndex ] !== input.groupOrders[ rightIndex ] ) {
+
+		return input.groupOrders[ leftIndex ] - input.groupOrders[ rightIndex ];
+
+	} else if ( input.renderOrders[ leftIndex ] !== input.renderOrders[ rightIndex ] ) {
+
+		return input.renderOrders[ leftIndex ] - input.renderOrders[ rightIndex ];
+
+	} else if ( input.materialIds[ leftIndex ] !== input.materialIds[ rightIndex ] ) {
+
+		return input.materialIds[ leftIndex ] - input.materialIds[ rightIndex ];
+
+	} else if ( input.materialVariants[ leftIndex ] !== input.materialVariants[ rightIndex ] ) {
+
+		return input.materialVariants[ leftIndex ] - input.materialVariants[ rightIndex ];
+
+	} else if ( input.depths[ leftIndex ] !== input.depths[ rightIndex ] ) {
+
+		return input.depths[ leftIndex ] - input.depths[ rightIndex ];
+
+	}
+
+	return input.objectIds[ leftIndex ] - input.objectIds[ rightIndex ];
+
+}
+
+function compareTransparentIndices( input, leftIndex, rightIndex ) {
+
+	if ( input.groupOrders[ leftIndex ] !== input.groupOrders[ rightIndex ] ) {
+
+		return input.groupOrders[ leftIndex ] - input.groupOrders[ rightIndex ];
+
+	} else if ( input.renderOrders[ leftIndex ] !== input.renderOrders[ rightIndex ] ) {
+
+		return input.renderOrders[ leftIndex ] - input.renderOrders[ rightIndex ];
+
+	} else if ( input.depths[ leftIndex ] !== input.depths[ rightIndex ] ) {
+
+		return input.depths[ rightIndex ] - input.depths[ leftIndex ];
+
+	}
+
+	return input.objectIds[ leftIndex ] - input.objectIds[ rightIndex ];
+
+}
+
+function createRenderPrepInputBuffers( count ) {
+
+	return {
+		count,
+		includeFlags: new Uint8Array( count ),
+		bucketCodes: new Uint8Array( count ),
+		groupOrders: new Int32Array( count ),
+		renderOrders: new Int32Array( count ),
+		materialIds: new Uint32Array( count ),
+		materialVariants: new Uint8Array( count ),
+		depths: new Float32Array( count ),
+		objectIds: new Uint32Array( count )
+	};
+
+}
+
+function createRenderPrepOutputBuffers( count ) {
+
+	return {
+		opaqueIndices: new Uint32Array( count ),
+		transmissiveIndices: new Uint32Array( count ),
+		transparentIndices: new Uint32Array( count )
+	};
+
+}
+
+function createRenderPrepIndexScratch() {
+
+	return {
+		opaqueIndices: [],
+		transmissiveIndices: [],
+		transparentIndices: []
+	};
+
+}
+
+function createObjectRenderListScratch() {
+
+	return {
+		opaque: [],
+		transmissive: [],
+		transparent: []
+	};
+
+}
+
+function computeRenderPrepSignatureFromObjects( output ) {
+
+	let total = output.opaque.length * 11 + output.transmissive.length * 17 + output.transparent.length * 23;
+
+	for ( let i = 0; i < output.opaque.length; i += 17 ) total += output.opaque[ i ].id * 3;
+	for ( let i = 0; i < output.transmissive.length; i += 17 ) total += output.transmissive[ i ].id * 5;
+	for ( let i = 0; i < output.transparent.length; i += 17 ) total += output.transparent[ i ].id * 7;
+
+	return total;
+
+}
+
+function computeRenderPrepSignatureFromTyped( result, input ) {
+
+	let total = result.opaqueCount * 11 + result.transmissiveCount * 17 + result.transparentCount * 23;
+
+	for ( let i = 0; i < result.opaqueCount; i += 17 ) total += input.objectIds[ result.opaqueIndices[ i ] ] * 3;
+	for ( let i = 0; i < result.transmissiveCount; i += 17 ) total += input.objectIds[ result.transmissiveIndices[ i ] ] * 5;
+	for ( let i = 0; i < result.transparentCount; i += 17 ) total += input.objectIds[ result.transparentIndices[ i ] ] * 7;
+
+	return total;
+
+}
+
+function jsPrepareRenderListObjects( items, output ) {
+
+	output.opaque.length = 0;
+	output.transmissive.length = 0;
+	output.transparent.length = 0;
+
+	for ( let i = 0; i < items.length; i ++ ) {
+
+		const item = items[ i ];
+
+		if ( item.include !== true || item.material.visible !== true ) continue;
+
+		if ( item.material.transmission > 0 ) {
+
+			output.transmissive.push( item );
+
+		} else if ( item.material.transparent === true ) {
+
+			output.transparent.push( item );
+
+		} else {
+
+			output.opaque.push( item );
+
+		}
+
+	}
+
+	output.opaque.sort( painterSortStable );
+	output.transmissive.sort( reversePainterSortStable );
+	output.transparent.sort( reversePainterSortStable );
+
+	return {
+		opaqueCount: output.opaque.length,
+		transmissiveCount: output.transmissive.length,
+		transparentCount: output.transparent.length,
+		signature: computeRenderPrepSignatureFromObjects( output )
+	};
+
+}
+
+function extractRenderPrepInput( items, output ) {
+
+	for ( let i = 0; i < items.length; i ++ ) {
+
+		const item = items[ i ];
+		const include = item.include === true && item.material.visible === true;
+
+		output.includeFlags[ i ] = include ? 1 : 0;
+		output.bucketCodes[ i ] = item.material.transmission > 0 ? 1 : item.material.transparent === true ? 2 : 0;
+		output.groupOrders[ i ] = item.groupOrder;
+		output.renderOrders[ i ] = item.renderOrder;
+		output.materialIds[ i ] = item.material.id;
+		output.materialVariants[ i ] = item.materialVariant;
+		output.depths[ i ] = item.z;
+		output.objectIds[ i ] = item.id;
+
+	}
+
+	return output;
+
+}
+
+function jsPrepareRenderListTypedBatch( input, output ) {
+
+	const count = input.count;
+
+	output.opaqueIndices.length = 0;
+	output.transmissiveIndices.length = 0;
+	output.transparentIndices.length = 0;
+
+	for ( let i = 0; i < count; i ++ ) {
+
+		if ( input.includeFlags[ i ] === 0 ) continue;
+
+		const bucket = input.bucketCodes[ i ];
+
+		if ( bucket === 0 ) {
+
+			output.opaqueIndices.push( i );
+
+		} else if ( bucket === 1 ) {
+
+			output.transmissiveIndices.push( i );
+
+		} else if ( bucket === 2 ) {
+
+			output.transparentIndices.push( i );
+
+		} else {
+
+			throw new Error( `Unsupported render prep bucket code: ${ bucket }` );
+
+		}
+
+	}
+
+	output.opaqueIndices.sort( ( left, right ) => compareOpaqueIndices( input, left, right ) );
+	output.transmissiveIndices.sort( ( left, right ) => compareTransparentIndices( input, left, right ) );
+	output.transparentIndices.sort( ( left, right ) => compareTransparentIndices( input, left, right ) );
+
+	const opaqueCount = output.opaqueIndices.length;
+	const transmissiveCount = output.transmissiveIndices.length;
+	const transparentCount = output.transparentIndices.length;
+
+	return {
+		opaqueCount,
+		transmissiveCount,
+		transparentCount,
+		opaqueIndices: output.opaqueIndices,
+		transmissiveIndices: output.transmissiveIndices,
+		transparentIndices: output.transparentIndices,
+		signature: computeRenderPrepSignatureFromTyped( {
+			opaqueCount,
+			transmissiveCount,
+			transparentCount,
+			opaqueIndices: output.opaqueIndices,
+			transmissiveIndices: output.transmissiveIndices,
+			transparentIndices: output.transparentIndices
+		}, input )
+	};
+
+}
+
+function createRenderPrepScenario( name, count ) {
+
+	const items = new Array( count );
+
+	for ( let i = 0; i < count; i ++ ) {
+
+		const objectId = i + 1;
+		const groupOrderBase = ( i % 11 ) - 5;
+		const renderOrderBase = ( i % 23 ) - 11;
+		const depth = Math.sin( i * 0.013 ) * 12 + ( i % 7 ) * 0.15;
+		const materialId = ( i % 4096 ) + 1;
+		const materialVariant = i % 4;
+		let transparent = false;
+		let transmission = 0;
+		let include = true;
+
+		if ( name === 'opaque-heavy-32768' ) {
+
+			const mod = i % 20;
+			transparent = mod >= 17 && mod < 19;
+			transmission = mod === 19 ? 0.65 : 0;
+
+		} else if ( name === 'mixed-buckets-32768' ) {
+
+			const mod = i % 8;
+			transparent = mod === 2 || mod === 5 || mod === 7;
+			transmission = mod === 1 || mod === 6 ? 0.8 : 0;
+
+		} else if ( name === 'skip-heavy-131072' ) {
+
+			const mod = i % 12;
+			include = mod === 0 || mod === 4 || mod === 7 || mod === 9;
+			transparent = mod === 4 || mod === 9;
+			transmission = mod === 7 ? 0.75 : 0;
+
+		} else {
+
+			throw new Error( `Unknown renderer-prep scenario: ${ name }` );
+
+		}
+
+		items[ i ] = {
+			sourceIndex: i,
+			id: objectId,
+			groupOrder: name === 'skip-heavy-131072' ? groupOrderBase * 2 : groupOrderBase,
+			renderOrder: name === 'mixed-buckets-32768' ? renderOrderBase * 2 : renderOrderBase,
+			materialVariant,
+			z: depth,
+			include,
+			material: {
+				id: materialId,
+				visible: include,
+				transparent,
+				transmission
+			}
+		};
+
+	}
+
+	const extractedInput = extractRenderPrepInput( items, createRenderPrepInputBuffers( count ) );
+	const objectOutput = createObjectRenderListScratch();
+	const reference = jsPrepareRenderListObjects( items, objectOutput );
+
+	return {
+		name,
+		count,
+		items,
+		extractedInput,
+		referenceCounts: {
+			opaque: reference.opaqueCount,
+			transmissive: reference.transmissiveCount,
+			transparent: reference.transparentCount
+		},
+		referenceSignature: reference.signature
+	};
+
+}
+
+function selectCullingScenarios( scenarioName ) {
+
+	if ( scenarioName === 'all' || scenarioName === 'culling' || scenarioName === 'foundation' || scenarioName === 'renderer-prep' ) {
 
 		return cullingScenarios;
 
@@ -668,7 +1041,27 @@ function selectScenarios( scenarioName ) {
 
 	if ( match === undefined ) {
 
-		throw new Error( `Unknown scenario "${ scenarioName }". Available scenarios: foundation, culling, all, ${ cullingScenarios.map( ( scenario ) => scenario.name ).join( ', ' ) }` );
+		throw new Error( `Unknown culling scenario "${ scenarioName }".` );
+
+	}
+
+	return [ match ];
+
+}
+
+function selectRenderPrepScenarios( scenarioName ) {
+
+	if ( scenarioName === 'all' || scenarioName === 'renderer-prep' || scenarioName === 'foundation' || scenarioName === 'culling' ) {
+
+		return renderPrepScenarios;
+
+	}
+
+	const match = renderPrepScenarios.find( ( scenario ) => scenario.name === scenarioName );
+
+	if ( match === undefined ) {
+
+		throw new Error( `Unknown renderer-prep scenario "${ scenarioName }".` );
 
 	}
 
@@ -723,6 +1116,26 @@ function renderMarkdownReport( report ) {
 				`| ${ scenario.name } | \`${ scenario.count }\` | \`${ scenario.object.medianMs.toFixed( 2 ) } ms\` | \`${ scenario.typed.medianMs.toFixed( 2 ) } ms\` | ` +
 				`\`${ scenario.zigScalar.medianMs.toFixed( 2 ) } ms\` | \`${ scenario.zigSimd.medianMs.toFixed( 2 ) } ms\` | ` +
 				`\`${ scenario.objectToSimd.speedup.toFixed( 2 ) }x\` | \`${ scenario.typedToSimd.speedup.toFixed( 2 ) }x\` |`
+			);
+
+		}
+
+		lines.push( '' );
+
+	}
+
+	if ( Object.keys( report.rendererPrep ).length > 0 ) {
+
+		lines.push( '## Renderer-prep scenarios', '' );
+		lines.push( '| Scenario | Count | Object JS | Extract | Typed JS | End-to-end JS | Zig scalar | Zig SIMD | End-to-end Zig SIMD | Object→SIMD | Typed→SIMD |', '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |' );
+
+		for ( const scenario of Object.values( report.rendererPrep ) ) {
+
+			lines.push(
+				`| ${ scenario.name } | \`${ scenario.count }\` | \`${ scenario.object.medianMs.toFixed( 2 ) } ms\` | \`${ scenario.extract.medianMs.toFixed( 2 ) } ms\` | ` +
+				`\`${ scenario.typed.medianMs.toFixed( 2 ) } ms\` | \`${ scenario.endToEndTyped.medianMs.toFixed( 2 ) } ms\` | ` +
+				`\`${ scenario.zigScalar.medianMs.toFixed( 2 ) } ms\` | \`${ scenario.zigSimd.medianMs.toFixed( 2 ) } ms\` | ` +
+				`\`${ scenario.endToEndZigSimd.medianMs.toFixed( 2 ) } ms\` | \`${ scenario.objectToSimd.speedup.toFixed( 2 ) }x\` | \`${ scenario.typedToSimd.speedup.toFixed( 2 ) }x\` |`
 			);
 
 		}
@@ -899,7 +1312,7 @@ async function benchmarkFoundationWorkloads( report ) {
 
 async function benchmarkCullingScenarios( report, scenarioSelection ) {
 
-	const scenarios = selectScenarios( scenarioSelection );
+	const scenarios = selectCullingScenarios( scenarioSelection );
 	const runAllCulling = scenarioSelection === 'all' || scenarioSelection === 'culling';
 
 	if ( scenarioSelection !== 'all' && scenarioSelection !== 'culling' && ! runAllCulling ) {
@@ -1089,11 +1502,249 @@ async function benchmarkCullingScenarios( report, scenarioSelection ) {
 
 }
 
+async function benchmarkRendererPrepScenarios( report, scenarioSelection ) {
+
+	const scenarios = selectRenderPrepScenarios( scenarioSelection );
+
+	console.log( '\nRenderer-prep benchmark' );
+
+	for ( const scenarioSpec of scenarios ) {
+
+		const scenario = createRenderPrepScenario( scenarioSpec.name, scenarioSpec.count );
+		const objectScratch = createObjectRenderListScratch();
+		const extractScratch = createRenderPrepInputBuffers( scenario.count );
+		const typedOutput = createRenderPrepIndexScratch();
+		const zigScalarOutput = createRenderPrepOutputBuffers( scenario.count );
+		const zigSimdOutput = createRenderPrepOutputBuffers( scenario.count );
+
+		const typedReference = jsPrepareRenderListTypedBatch( scenario.extractedInput, typedOutput );
+
+		if (
+			typedReference.opaqueCount !== scenario.referenceCounts.opaque ||
+			typedReference.transmissiveCount !== scenario.referenceCounts.transmissive ||
+			typedReference.transparentCount !== scenario.referenceCounts.transparent ||
+			typedReference.signature !== scenario.referenceSignature
+		) {
+
+			throw new Error( `Typed renderer-prep baseline diverged from object baseline for ${ scenario.name }.` );
+
+		}
+
+		const objectStats = benchmark(
+			() => {
+
+				for ( let round = 0; round < scenarioSpec.rounds; round ++ ) {
+
+					jsPrepareRenderListObjects( scenario.items, objectScratch );
+
+				}
+
+			},
+			{ samples: 5, warmups: 1 }
+		);
+
+		const extractStats = benchmark(
+			() => {
+
+				for ( let round = 0; round < scenarioSpec.rounds; round ++ ) {
+
+					extractRenderPrepInput( scenario.items, extractScratch );
+
+				}
+
+			},
+			{ samples: 5, warmups: 1 }
+		);
+
+		const typedStats = benchmark(
+			() => {
+
+				for ( let round = 0; round < scenarioSpec.rounds; round ++ ) {
+
+					const result = jsPrepareRenderListTypedBatch( scenario.extractedInput, typedOutput );
+
+					if (
+						result.opaqueCount !== scenario.referenceCounts.opaque ||
+						result.transmissiveCount !== scenario.referenceCounts.transmissive ||
+						result.transparentCount !== scenario.referenceCounts.transparent ||
+						result.signature !== scenario.referenceSignature
+					) {
+
+						throw new Error( `Typed renderer-prep mismatch for ${ scenario.name }.` );
+
+					}
+
+				}
+
+			},
+			{ samples: 5, warmups: 1 }
+		);
+
+		const endToEndTypedStats = benchmark(
+			() => {
+
+				for ( let round = 0; round < scenarioSpec.rounds; round ++ ) {
+
+					extractRenderPrepInput( scenario.items, extractScratch );
+					const result = jsPrepareRenderListTypedBatch( extractScratch, typedOutput );
+
+					if ( result.signature !== scenario.referenceSignature ) {
+
+						throw new Error( `End-to-end typed renderer-prep mismatch for ${ scenario.name }.` );
+
+					}
+
+				}
+
+			},
+			{ samples: 5, warmups: 1 }
+		);
+
+		await THREE.initThreeZigRuntime( { variant: 'scalar', reload: true } );
+		const zigScalarStats = benchmark(
+			() => {
+
+				for ( let round = 0; round < scenarioSpec.rounds; round ++ ) {
+
+					const result = THREE.ZigLab.prepareRenderListBatch( scenario.extractedInput, { output: zigScalarOutput } );
+					const signature = computeRenderPrepSignatureFromTyped( result, scenario.extractedInput );
+
+					if (
+						result.opaqueCount !== scenario.referenceCounts.opaque ||
+						result.transmissiveCount !== scenario.referenceCounts.transmissive ||
+						result.transparentCount !== scenario.referenceCounts.transparent ||
+						signature !== scenario.referenceSignature
+					) {
+
+						throw new Error( `Scalar Zig renderer-prep mismatch for ${ scenario.name }.` );
+
+					}
+
+				}
+
+			},
+			{ samples: 5, warmups: 1 }
+		);
+		const zigScalarInfo = THREE.getThreeZigRuntimeInfo();
+
+		await THREE.initThreeZigRuntime( { variant: 'simd', reload: true } );
+		const zigSimdStats = benchmark(
+			() => {
+
+				for ( let round = 0; round < scenarioSpec.rounds; round ++ ) {
+
+					const result = THREE.ZigLab.prepareRenderListBatch( scenario.extractedInput, { output: zigSimdOutput } );
+					const signature = computeRenderPrepSignatureFromTyped( result, scenario.extractedInput );
+
+					if (
+						result.opaqueCount !== scenario.referenceCounts.opaque ||
+						result.transmissiveCount !== scenario.referenceCounts.transmissive ||
+						result.transparentCount !== scenario.referenceCounts.transparent ||
+						signature !== scenario.referenceSignature
+					) {
+
+						throw new Error( `SIMD Zig renderer-prep mismatch for ${ scenario.name }.` );
+
+					}
+
+				}
+
+			},
+			{ samples: 5, warmups: 1 }
+		);
+		const zigSimdInfo = THREE.getThreeZigRuntimeInfo();
+
+		const endToEndZigSimdStats = benchmark(
+			() => {
+
+				for ( let round = 0; round < scenarioSpec.rounds; round ++ ) {
+
+					extractRenderPrepInput( scenario.items, extractScratch );
+					const result = THREE.ZigLab.prepareRenderListBatch( extractScratch, { output: zigSimdOutput } );
+					const signature = computeRenderPrepSignatureFromTyped( result, extractScratch );
+
+					if ( signature !== scenario.referenceSignature ) {
+
+						throw new Error( `End-to-end Zig renderer-prep mismatch for ${ scenario.name }.` );
+
+					}
+
+				}
+
+			},
+			{ samples: 5, warmups: 1 }
+		);
+
+		const scenarioReport = {
+			name: scenario.name,
+			count: scenario.count,
+			rounds: scenarioSpec.rounds,
+			referenceCounts: scenario.referenceCounts,
+			referenceSignature: scenario.referenceSignature,
+			object: objectStats,
+			extract: extractStats,
+			typed: typedStats,
+			endToEndTyped: endToEndTypedStats,
+			zigScalar: {
+				...zigScalarStats,
+				runtimeVariant: zigScalarInfo.variant
+			},
+			zigSimd: {
+				...zigSimdStats,
+				runtimeVariant: zigSimdInfo.variant
+			},
+			endToEndZigSimd: {
+				...endToEndZigSimdStats,
+				runtimeVariant: zigSimdInfo.variant
+			},
+			objectToScalar: benchmarkResult( objectStats, zigScalarStats, {
+				baseline: 'object',
+				runtimeVariant: zigScalarInfo.variant
+			} ),
+			objectToSimd: benchmarkResult( objectStats, zigSimdStats, {
+				baseline: 'object',
+				runtimeVariant: zigSimdInfo.variant
+			} ),
+			typedToScalar: benchmarkResult( typedStats, zigScalarStats, {
+				baseline: 'typed',
+				runtimeVariant: zigScalarInfo.variant
+			} ),
+			typedToSimd: benchmarkResult( typedStats, zigSimdStats, {
+				baseline: 'typed',
+				runtimeVariant: zigSimdInfo.variant
+			} ),
+			endToEndTypedToSimd: benchmarkResult( endToEndTypedStats, endToEndZigSimdStats, {
+				baseline: 'end-to-end-typed',
+				runtimeVariant: zigSimdInfo.variant
+			} )
+		};
+
+		report.rendererPrep[ scenario.name ] = scenarioReport;
+		report.benchmarks[ `renderer-prep/object->scalar/${ scenario.name }` ] = scenarioReport.objectToScalar;
+		report.benchmarks[ `renderer-prep/object->simd/${ scenario.name }` ] = scenarioReport.objectToSimd;
+		report.benchmarks[ `renderer-prep/typed->scalar/${ scenario.name }` ] = scenarioReport.typedToScalar;
+		report.benchmarks[ `renderer-prep/typed->simd/${ scenario.name }` ] = scenarioReport.typedToSimd;
+		report.benchmarks[ `renderer-prep/end-to-end/${ scenario.name }` ] = scenarioReport.endToEndTypedToSimd;
+
+		reportRow( `renderer object->scalar ${ scenario.name }`, objectStats, zigScalarStats );
+		reportRow( `renderer object->simd ${ scenario.name }`, objectStats, zigSimdStats );
+		reportRow( `renderer typed->scalar ${ scenario.name }`, typedStats, zigScalarStats );
+		reportRow( `renderer typed->simd ${ scenario.name }`, typedStats, zigSimdStats );
+		reportRow( `renderer e2e typed->simd ${ scenario.name }`, endToEndTypedStats, endToEndZigSimdStats );
+		console.log(
+			`reference counts: opaque ${ scenario.referenceCounts.opaque }, transmissive ${ scenario.referenceCounts.transmissive }, transparent ${ scenario.referenceCounts.transparent }, signature ${ scenario.referenceSignature }`
+		);
+
+	}
+
+}
+
 async function main() {
 
 	const options = parseArgs( process.argv.slice( 2 ) );
 	const runFoundation = options.scenario === 'all' || options.scenario === 'foundation';
 	const runCulling = options.scenario === 'all' || options.scenario === 'culling' || cullingScenarios.some( ( scenario ) => scenario.name === options.scenario );
+	const runRendererPrep = options.scenario === 'all' || options.scenario === 'renderer-prep' || renderPrepScenarios.some( ( scenario ) => scenario.name === options.scenario );
 	const zigVersion = spawnValue( 'zig', [ 'version' ] );
 	const gitSha = spawnValue( 'git', [ 'rev-parse', '--short', 'HEAD' ] );
 	const scalarWasmPath = resolve( 'build/zig/three-wasm-core.wasm' );
@@ -1101,7 +1752,7 @@ async function main() {
 
 	await THREE.initThreeZigRuntime( { variant: 'auto', reload: true } );
 
-	if ( runFoundation !== true && runCulling !== true ) {
+	if ( runFoundation !== true && runCulling !== true && runRendererPrep !== true ) {
 
 		throw new Error( `Unknown scenario "${ options.scenario }".` );
 
@@ -1131,6 +1782,7 @@ async function main() {
 		benchmarks: {},
 		foundation: undefined,
 		culling: {},
+		rendererPrep: {},
 		telemetry: null
 	};
 
@@ -1146,12 +1798,20 @@ async function main() {
 
 	}
 
+	if ( runRendererPrep ) {
+
+		await benchmarkRendererPrepScenarios( report, options.scenario );
+
+	}
+
 	THREE.resetThreeZigTelemetry();
 	THREE.setThreeZigTelemetryEnabled( true );
 	await THREE.initThreeZigRuntime( { variant: 'simd', reload: true } );
 
 	const telemetryScenario = createCullingScenario( 'mostly-culled-8192', 8192 );
 	const telemetryVisibleIndices = new Uint32Array( telemetryScenario.count );
+	const telemetryRenderPrepScenario = createRenderPrepScenario( 'mixed-buckets-32768', 32768 );
+	const telemetryRenderPrepOutput = createRenderPrepOutputBuffers( telemetryRenderPrepScenario.count );
 
 	THREE.ZigLab.cullBoundingSpheresFrustumBatch(
 		telemetryScenario.planes,
@@ -1162,6 +1822,7 @@ async function main() {
 		telemetryVisibleIndices,
 		telemetryScenario.count
 	);
+	THREE.ZigLab.prepareRenderListBatch( telemetryRenderPrepScenario.extractedInput, { output: telemetryRenderPrepOutput } );
 
 	report.telemetry = THREE.getThreeZigTelemetrySnapshot();
 	THREE.setThreeZigTelemetryEnabled( false );

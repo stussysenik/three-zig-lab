@@ -135,7 +135,7 @@ export { Quaternion } from './math/Quaternion.js';
 export { Color } from './math/Color.js';
 export { ColorManagement } from './math/ColorManagement.js';
 export { SphericalHarmonics3 } from './math/SphericalHarmonics3.js';
-export { initThreeZigRuntime, enableThreeZigRuntime, disableThreeZigRuntime, isThreeZigRuntimeActive, getThreeZigRuntimeInfo, composeMatricesBatchWithZig, propagateWorldMatricesBatchWithZig, cullBoundingSpheresFrustumBatchWithZig, setThreeZigTelemetryEnabled, resetThreeZigTelemetry, getThreeZigTelemetrySnapshot } from './zig/ThreeZigRuntime.js';
+export { initThreeZigRuntime, enableThreeZigRuntime, disableThreeZigRuntime, isThreeZigRuntimeActive, getThreeZigRuntimeInfo, composeMatricesBatchWithZig, propagateWorldMatricesBatchWithZig, cullBoundingSpheresFrustumBatchWithZig, prepareRenderListBatchWithZig, setThreeZigTelemetryEnabled, resetThreeZigTelemetry, getThreeZigTelemetrySnapshot } from './zig/ThreeZigRuntime.js';
 export { ZigLab } from './zig/ZigLab.js';
 export { SpotLightHelper } from './helpers/SpotLightHelper.js';
 export { SkeletonHelper } from './helpers/SkeletonHelper.js';
